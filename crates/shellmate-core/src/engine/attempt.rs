@@ -1,7 +1,7 @@
 //! One provider's turn: stream the answer and, while the model asks for tools, run them and ask again.
 
 use super::terminals::ProviderTerminal;
-use super::tool_calls::{invalid_native_call, ToolDecision};
+use super::tool_calls::{invalid_native_call, ToolDecision, ToolRun};
 use super::{Emit, Engine, ProviderSpec};
 use crate::config::Trust;
 use crate::conversation::{Kind, Stored};
@@ -40,12 +40,7 @@ impl Engine {
             buffer_ok,
         } = turn;
         let max_rounds = self.cfg.conversation.max_tool_rounds;
-        let (mut rounds, mut produced, mut at_line_start) = (0usize, false, true);
-        let mut stored = Vec::new();
-        let mut to_buffer: Option<String> = None;
-        let (mut tools_used, mut usage, mut first_token_ms) = (Vec::new(), None::<Usage>, None);
-        let mut first_token_us = None::<u64>;
-        let t0 = Instant::now();
+        let mut state = TurnState::new(show_text);
         // Secrets fetched on first use (`cmd:`): a failure here is a configuration error, and nothing has
         // been sent or shown yet.
         spec.provider.prepare().await.map_err(|error| Failure {
@@ -53,162 +48,273 @@ impl Engine {
             produced: false,
         })?;
         loop {
+            let last_round = state.rounds >= max_rounds;
             // the last round answers in words, so a model that keeps calling tools still ends the turn
-            if rounds >= max_rounds && !request.tools.is_empty() {
+            if last_round && !request.tools.is_empty() {
                 request.tool_choice = ToolChoice::None;
             }
-            let fail = |error: Error, produced: bool| Failure { error, produced };
-            let terminal = ProviderTerminal(spec.provider.as_ref());
-            let mut stream = Next::new(&self.layers, &terminal)
-                .run(request.clone())
-                .await
-                .map_err(|e| fail(e, produced))?;
-            let mut full = String::new();
-            let mut native_calls: Vec<ToolRequest> = Vec::new();
-            let mut filter = response::DisplayFilter::default();
-            loop {
-                match stream.next().await {
-                    Some(Ok(StreamEvent::Text(t))) => {
-                        if first_token_ms.is_none() && !t.is_empty() {
-                            first_token_ms = Some(t0.elapsed().as_millis() as u64);
-                            first_token_us = Some(t0.elapsed().as_micros() as u64);
-                        }
-                        full.push_str(&t);
-                        let shown = filter.push(&t);
-                        if show_text && !shown.is_empty() {
-                            at_line_start = shown.ends_with('\n');
-                            on_text(Emit::Text(&shown));
-                        }
-                    }
-                    Some(Ok(StreamEvent::ToolCall(call))) => native_calls.push(call),
-                    Some(Ok(StreamEvent::Usage(u))) => {
-                        let sum = usage.unwrap_or_default();
-                        usage = Some(Usage {
-                            input_tokens: sum.input_tokens + u.input_tokens,
-                            output_tokens: sum.output_tokens + u.output_tokens,
-                        });
-                    }
-                    Some(Ok(StreamEvent::Done { .. })) | None => break,
-                    Some(Err(e)) => {
-                        return Err(fail(
-                            Error::from(e),
-                            produced || !full.is_empty() || !native_calls.is_empty(),
-                        ));
-                    }
-                }
-            }
-            let tail = filter.finish();
-            if show_text && !tail.is_empty() {
-                at_line_start = tail.ends_with('\n');
-                on_text(Emit::Text(&tail));
-            }
-            let answer = response::parse(&full);
-            // The call to run: one the provider carried natively, or one written in the text. Either way it
-            // is the same line from here on, so it meets the same parser, classifier and approval.
-            let pending: Option<Result<String, String>> = if rounds >= max_rounds {
-                None
-            } else if let Some(call) = native_calls.first() {
-                Some(self.native_line(call))
-            } else {
-                answer.tool_calls.first().map(|b| Ok(b.clone()))
+            let round = self.read_round(spec, &request, &mut state, on_text).await?;
+            let Some(pending) = self.pending_call(&round, last_round) else {
+                return Ok(state.finish(round.full));
             };
-            let Some(pending) = pending else {
-                return Ok(Attempt {
-                    text: full,
-                    stored,
-                    usage,
-                    tools: tools_used,
-                    to_buffer,
-                    first_token_ms,
-                    first_token_us,
-                });
-            };
-            rounds += 1;
+            state.rounds += 1;
             // a tool is about to run (or be refused) for this turn, so another provider may not redo it
-            produced = true;
-            let dest = format!(
-                "`{}` ({})",
-                spec.name,
-                if spec.trust == Trust::Local {
-                    "local"
-                } else {
-                    "remote, after redaction"
-                }
-            );
+            state.produced = true;
             let run = match &pending {
                 Ok(body) => {
-                    self.run_tool(body, cwd.as_deref(), tainted, &dest, buffer_ok)
+                    self.run_tool(body, cwd.as_deref(), tainted, &destination(spec), buffer_ok)
                         .await
                 }
                 Err(why) => invalid_native_call(why),
             };
             tainted |= run.untrusted;
-            let (mut notice, result) = (run.notice, run.result);
-            if run.to_buffer.is_some() {
-                to_buffer = run.to_buffer;
-            }
-            tools_used.push((
-                pending
-                    .as_ref()
-                    .ok()
-                    .and_then(|body| ToolCall::parse(body).ok())
-                    .map(|c| c.display())
-                    .unwrap_or_else(|| "invalid".into()),
-                run.decision,
-            ));
-            notice.gap = !at_line_start;
-            on_text(Emit::Notice(&notice));
-            at_line_start = true;
-            // What the conversation keeps is always the text form, so a turn can be replayed to any model, in
-            // either mode. What the provider is sent back is the form it speaks.
-            let kept = if native_calls.is_empty() {
-                request.messages.push(Message::assistant(full.clone()));
-                request.messages.push(Message::user(result.clone()));
-                full
-            } else {
-                for (i, call) in native_calls.iter().enumerate() {
-                    // every call needs an answer, or the provider refuses the next request; only the first runs
-                    let content = if i == 0 {
-                        result.clone()
-                    } else {
-                        "Not run: only one tool call is handled at a time. Ask again if you still need it."
-                            .to_string()
-                    };
-                    if i == 0 {
-                        request.messages.push(Message::assistant_calling(
-                            full.clone(),
-                            native_calls.clone(),
-                        ));
-                    }
-                    request
-                        .messages
-                        .push(Message::tool_result(call.id.clone(), content));
-                }
-                let line = match &pending {
-                    Ok(body) => body.clone(),
-                    Err(_) => format!(
-                        "{} {}",
-                        native_calls[0].name,
-                        native_calls[0].arguments.replace(['\n', '\r'], " ")
-                    ),
-                };
-                let said = if full.trim().is_empty() {
-                    String::new()
-                } else {
-                    format!("{}\n", full.trim_end())
-                };
-                format!("{said}```{}\n{line}\n```", crate::response::TOOL_LABEL)
-            };
-            stored.push(Stored {
+            let result = state.record_run(&pending, run, on_text);
+            let kept = record_exchange(&mut request, &round, &pending, &result);
+            state.stored.push(Stored {
                 role: Role::Assistant,
                 kind: Kind::ToolCall,
                 content: kept,
             });
-            stored.push(Stored {
+            state.stored.push(Stored {
                 role: Role::User,
                 kind: Kind::ToolResult,
                 content: result,
             });
+        }
+    }
+
+    /// Send the request and read one streamed answer, showing its text as it arrives.
+    async fn read_round(
+        &self,
+        spec: &ProviderSpec,
+        request: &ChatRequest,
+        state: &mut TurnState,
+        on_text: &mut (dyn FnMut(Emit<'_>) + Send),
+    ) -> std::result::Result<Round, Failure> {
+        let terminal = ProviderTerminal(spec.provider.as_ref());
+        let mut stream = Next::new(&self.layers, &terminal)
+            .run(request.clone())
+            .await
+            .map_err(|error| Failure {
+                error,
+                produced: state.produced,
+            })?;
+        let mut round = Round::default();
+        loop {
+            match stream.next().await {
+                Some(Ok(StreamEvent::Text(t))) => state.text(&mut round, &t, on_text),
+                Some(Ok(StreamEvent::ToolCall(call))) => round.native_calls.push(call),
+                Some(Ok(StreamEvent::Usage(u))) => state.add_usage(u),
+                Some(Ok(StreamEvent::Done { .. })) | None => break,
+                Some(Err(e)) => {
+                    return Err(Failure {
+                        error: Error::from(e),
+                        produced: state.produced || round.has_output(),
+                    });
+                }
+            }
+        }
+        let tail = round.filter.finish();
+        state.show(&tail, on_text);
+        Ok(round)
+    }
+
+    /// The call to run: one the provider carried natively, or one written in the text. Either way it is the
+    /// same line from here on, so it meets the same parser, classifier and approval. None on the last round.
+    fn pending_call(&self, round: &Round, last_round: bool) -> Option<Result<String, String>> {
+        if last_round {
+            return None;
+        }
+        if let Some(call) = round.native_calls.first() {
+            return Some(self.native_line(call));
+        }
+        response::parse(&round.full)
+            .tool_calls
+            .first()
+            .map(|b| Ok(b.clone()))
+    }
+}
+
+/// Where a tool result goes, as told in the approval prompt.
+fn destination(spec: &ProviderSpec) -> String {
+    let place = if spec.trust == Trust::Local {
+        "local"
+    } else {
+        "remote, after redaction"
+    };
+    format!("`{}` ({place})", spec.name)
+}
+
+/// Add the call and its result to the request, and return the text form the conversation keeps.
+///
+/// What the conversation keeps is always the text form, so a turn can be replayed to any model, in either
+/// mode. What the provider is sent back is the form it speaks.
+fn record_exchange(
+    request: &mut ChatRequest,
+    round: &Round,
+    pending: &Result<String, String>,
+    result: &str,
+) -> String {
+    if round.native_calls.is_empty() {
+        request
+            .messages
+            .push(Message::assistant(round.full.clone()));
+        request.messages.push(Message::user(result.to_string()));
+        return round.full.clone();
+    }
+    push_native_results(request, round, result);
+    let line = match pending {
+        Ok(body) => body.clone(),
+        Err(_) => {
+            let call = &round.native_calls[0];
+            format!(
+                "{} {}",
+                call.name,
+                call.arguments.replace(['\n', '\r'], " ")
+            )
+        }
+    };
+    let said = if round.full.trim().is_empty() {
+        String::new()
+    } else {
+        format!("{}\n", round.full.trim_end())
+    };
+    format!("{said}```{}\n{line}\n```", crate::response::TOOL_LABEL)
+}
+
+/// Answer every native call, or the provider refuses the next request; only the first one runs.
+fn push_native_results(request: &mut ChatRequest, round: &Round, result: &str) {
+    request.messages.push(Message::assistant_calling(
+        round.full.clone(),
+        round.native_calls.clone(),
+    ));
+    for (i, call) in round.native_calls.iter().enumerate() {
+        let content = if i == 0 {
+            result.to_string()
+        } else {
+            "Not run: only one tool call is handled at a time. Ask again if you still need it."
+                .to_string()
+        };
+        request
+            .messages
+            .push(Message::tool_result(call.id.clone(), content));
+    }
+}
+
+/// What one streamed answer carried.
+#[derive(Default)]
+struct Round {
+    /// The raw answer text.
+    full: String,
+    native_calls: Vec<ToolRequest>,
+    /// What of the text is shown (tool blocks are not).
+    filter: response::DisplayFilter,
+}
+
+impl Round {
+    fn has_output(&self) -> bool {
+        !self.full.is_empty() || !self.native_calls.is_empty()
+    }
+}
+
+/// What a turn has gathered so far, across its rounds.
+struct TurnState {
+    show_text: bool,
+    started: Instant,
+    rounds: usize,
+    /// Something reached the user or ran.
+    produced: bool,
+    at_line_start: bool,
+    stored: Vec<Stored>,
+    to_buffer: Option<String>,
+    tools_used: Vec<(String, ToolDecision)>,
+    usage: Option<Usage>,
+    first_token_ms: Option<u64>,
+    first_token_us: Option<u64>,
+}
+
+impl TurnState {
+    fn new(show_text: bool) -> Self {
+        Self {
+            show_text,
+            started: Instant::now(),
+            rounds: 0,
+            produced: false,
+            at_line_start: true,
+            stored: Vec::new(),
+            to_buffer: None,
+            tools_used: Vec::new(),
+            usage: None,
+            first_token_ms: None,
+            first_token_us: None,
+        }
+    }
+
+    /// A piece of answer text arrived.
+    fn text(&mut self, round: &mut Round, t: &str, on_text: &mut (dyn FnMut(Emit<'_>) + Send)) {
+        if self.first_token_ms.is_none() && !t.is_empty() {
+            self.first_token_ms = Some(self.started.elapsed().as_millis() as u64);
+            self.first_token_us = Some(self.started.elapsed().as_micros() as u64);
+        }
+        round.full.push_str(t);
+        let shown = round.filter.push(t);
+        self.show(&shown, on_text);
+    }
+
+    fn show(&mut self, text: &str, on_text: &mut (dyn FnMut(Emit<'_>) + Send)) {
+        if self.show_text && !text.is_empty() {
+            self.at_line_start = text.ends_with('\n');
+            on_text(Emit::Text(text));
+        }
+    }
+
+    fn add_usage(&mut self, u: Usage) {
+        let sum = self.usage.unwrap_or_default();
+        self.usage = Some(Usage {
+            input_tokens: sum.input_tokens + u.input_tokens,
+            output_tokens: sum.output_tokens + u.output_tokens,
+        });
+    }
+
+    /// Note a tool run, show its notice, and return what the model gets back.
+    fn record_run(
+        &mut self,
+        pending: &Result<String, String>,
+        run: ToolRun,
+        on_text: &mut (dyn FnMut(Emit<'_>) + Send),
+    ) -> String {
+        let ToolRun {
+            mut notice,
+            result,
+            decision,
+            to_buffer,
+            ..
+        } = run;
+        if to_buffer.is_some() {
+            self.to_buffer = to_buffer;
+        }
+        let shown = pending
+            .as_ref()
+            .ok()
+            .and_then(|body| ToolCall::parse(body).ok())
+            .map(|c| c.display())
+            .unwrap_or_else(|| "invalid".into());
+        self.tools_used.push((shown, decision));
+        notice.gap = !self.at_line_start;
+        on_text(Emit::Notice(&notice));
+        self.at_line_start = true;
+        result
+    }
+
+    fn finish(self, text: String) -> Attempt {
+        Attempt {
+            text,
+            stored: self.stored,
+            usage: self.usage,
+            tools: self.tools_used,
+            to_buffer: self.to_buffer,
+            first_token_ms: self.first_token_ms,
+            first_token_us: self.first_token_us,
         }
     }
 }
