@@ -122,42 +122,11 @@ impl MockHttpServer {
         let requests = Arc::new(tokio::sync::Mutex::new(Vec::new()));
         let reqs = requests.clone();
         tokio::spawn(async move {
-            loop {
-                let Ok((mut sock, _)) = listener.accept().await else {
-                    return;
-                };
+            while let Ok((mut sock, _)) = listener.accept().await {
                 let (reqs, respond) = (reqs.clone(), respond.clone());
                 tokio::spawn(async move {
-                    let mut buf = Vec::new();
-                    let mut chunk = [0u8; 4096];
-                    loop {
-                        let n = sock.read(&mut chunk).await.unwrap_or(0);
-                        if n == 0 {
-                            break;
-                        }
-                        buf.extend_from_slice(&chunk[..n]);
-                        if let Some(end) = find(&buf, b"\r\n\r\n") {
-                            let head = String::from_utf8_lossy(&buf[..end]).to_lowercase();
-                            let len = head
-                                .lines()
-                                .find_map(|l| {
-                                    l.strip_prefix("content-length:")
-                                        .map(|v| v.trim().parse::<usize>().unwrap_or(0))
-                                })
-                                .unwrap_or(0);
-                            if buf.len() >= end + 4 + len {
-                                break;
-                            }
-                        }
-                    }
-                    let raw = String::from_utf8_lossy(&buf).into_owned();
-                    let mut body = respond(&raw);
-                    let mut content_type = "application/json";
-                    // A streaming request gets the canned completion as an SSE stream.
-                    if status == 200 && raw.contains("\"stream\":true") {
-                        body = completion_as_sse(&body);
-                        content_type = "text/event-stream";
-                    }
+                    let raw = read_request(&mut sock).await;
+                    let (body, content_type) = response_for(status, &raw, respond(&raw));
                     reqs.lock().await.push(raw);
                     let resp = format!(
                         "HTTP/1.1 {status} X\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
@@ -254,6 +223,49 @@ fn completion_as_sse(body: &str) -> String {
     }
     out.push_str("data: [DONE]\n\n");
     out
+}
+
+/// Read one HTTP request: the head and as much body as its `Content-Length` says (or until the client
+/// stops sending).
+async fn read_request(sock: &mut tokio::net::TcpStream) -> String {
+    let mut buf = Vec::new();
+    let mut chunk = [0u8; 4096];
+    loop {
+        let n = sock.read(&mut chunk).await.unwrap_or(0);
+        if n == 0 {
+            break;
+        }
+        buf.extend_from_slice(&chunk[..n]);
+        if request_complete(&buf) {
+            break;
+        }
+    }
+    String::from_utf8_lossy(&buf).into_owned()
+}
+
+/// The head has ended and the whole body it announced has arrived.
+fn request_complete(buf: &[u8]) -> bool {
+    let Some(end) = find(buf, b"\r\n\r\n") else {
+        return false;
+    };
+    let head = String::from_utf8_lossy(&buf[..end]).to_lowercase();
+    let len = head
+        .lines()
+        .find_map(|l| {
+            l.strip_prefix("content-length:")
+                .map(|v| v.trim().parse::<usize>().unwrap_or(0))
+        })
+        .unwrap_or(0);
+    buf.len() >= end + 4 + len
+}
+
+/// The body and content type to answer with: a streaming request gets the canned completion as an SSE stream.
+fn response_for(status: u16, raw: &str, body: String) -> (String, &'static str) {
+    if status == 200 && raw.contains("\"stream\":true") {
+        (completion_as_sse(&body), "text/event-stream")
+    } else {
+        (body, "application/json")
+    }
 }
 
 fn find(hay: &[u8], needle: &[u8]) -> Option<usize> {
@@ -357,30 +369,4 @@ impl MockSseServer {
             .cloned()
             .unwrap_or_default()
     }
-}
-
-async fn read_request(sock: &mut tokio::net::TcpStream) -> String {
-    let mut buf = Vec::new();
-    let mut chunk = [0u8; 4096];
-    loop {
-        let n = sock.read(&mut chunk).await.unwrap_or(0);
-        if n == 0 {
-            break;
-        }
-        buf.extend_from_slice(&chunk[..n]);
-        if let Some(end) = find(&buf, b"\r\n\r\n") {
-            let head = String::from_utf8_lossy(&buf[..end]).to_lowercase();
-            let len = head
-                .lines()
-                .find_map(|l| {
-                    l.strip_prefix("content-length:")
-                        .map(|v| v.trim().parse::<usize>().unwrap_or(0))
-                })
-                .unwrap_or(0);
-            if buf.len() >= end + 4 + len {
-                break;
-            }
-        }
-    }
-    String::from_utf8_lossy(&buf).into_owned()
 }
