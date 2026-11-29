@@ -468,13 +468,7 @@ impl Inline {
         let literal = ch.to_string().repeat(n);
         let in_code = self.frames.last().is_some_and(|f| f.kind == Kind::Code);
         if ch == '`' {
-            if in_code {
-                if self.frames.last().is_some_and(|f| f.n == n) {
-                    return self.close(base, wrap);
-                }
-                return self.text(&literal, base, wrap);
-            }
-            return self.open(Kind::Code, ch, n);
+            return self.resolve_backticks(n, in_code, &literal, base, wrap);
         }
         if in_code {
             return self.text(&literal, base, wrap);
@@ -485,22 +479,42 @@ impl Inline {
             3 => Kind::Both,
             _ => return self.text(&literal, base, wrap),
         };
-        let can_close = self
-            .frames
-            .last()
-            .is_some_and(|f| f.ch == ch && f.n == n && !f.children.is_empty())
-            && prev.is_some_and(|p| !p.is_whitespace())
-            && (ch == '*' || next.is_none_or(|x| !x.is_alphanumeric()));
-        if can_close {
+        if self.can_close(ch, n, prev, next) {
             return self.close(base, wrap);
         }
-        let can_open = next.is_some_and(|x| !x.is_whitespace())
-            && (ch == '*' || prev.is_none_or(|p| !p.is_alphanumeric()));
-        if can_open {
+        if can_open(ch, prev, next) {
             self.open(kind, ch, n);
         } else {
             self.text(&literal, base, wrap);
         }
+    }
+
+    /// A run of backticks opens a code span, closes one of the same length, or is literal inside another.
+    fn resolve_backticks(
+        &mut self,
+        n: usize,
+        in_code: bool,
+        literal: &str,
+        base: Role,
+        wrap: &mut Wrap,
+    ) {
+        if !in_code {
+            return self.open(Kind::Code, '`', n);
+        }
+        if self.frames.last().is_some_and(|f| f.n == n) {
+            return self.close(base, wrap);
+        }
+        self.text(literal, base, wrap)
+    }
+
+    /// The run closes the innermost emphasis: same character and length, something inside, and it is
+    /// right-flanking (`_` also not inside a word).
+    fn can_close(&self, ch: char, n: usize, prev: Option<char>, next: Option<char>) -> bool {
+        self.frames
+            .last()
+            .is_some_and(|f| f.ch == ch && f.n == n && !f.children.is_empty())
+            && prev.is_some_and(|p| !p.is_whitespace())
+            && (ch == '*' || next.is_none_or(|x| !x.is_alphanumeric()))
     }
 
     fn open(&mut self, kind: Kind, ch: char, n: usize) {
@@ -587,6 +601,12 @@ fn role_for(flags: Flags, base: Role) -> Role {
         (false, true) => Role::Emph,
         (false, false) => Role::Plain,
     }
+}
+
+/// An emphasis run can open when it is left-flanking (`_` also not inside a word).
+fn can_open(ch: char, prev: Option<char>, next: Option<char>) -> bool {
+    next.is_some_and(|x| !x.is_whitespace())
+        && (ch == '*' || prev.is_none_or(|p| !p.is_alphanumeric()))
 }
 
 #[cfg(test)]
