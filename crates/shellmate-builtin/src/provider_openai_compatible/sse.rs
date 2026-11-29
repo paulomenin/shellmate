@@ -80,12 +80,7 @@ impl SseStream {
     }
 
     pub(crate) fn handle_event(&mut self, event: &str) {
-        let mut data = String::new();
-        for line in event.lines() {
-            if let Some(d) = line.strip_prefix("data:") {
-                data.push_str(d.strip_prefix(' ').unwrap_or(d));
-            }
-        }
+        let data = data_payload(event);
         if data.is_empty() {
             return; // comment or keepalive
         }
@@ -97,23 +92,27 @@ impl SseStream {
             return; // unknown event shape: ignore rather than abort the answer
         };
         for choice in chunk.choices {
-            if let Some(delta) = choice.delta {
-                for call in delta.tool_calls {
-                    self.add_fragment(call);
-                }
-                if let Some(text) = delta.content.filter(|t| !t.is_empty()) {
-                    self.pending.push_back(Ok(StreamEvent::Text(text)));
-                }
-            }
-            if choice.finish_reason.is_some() {
-                self.finish_reason = choice.finish_reason;
-            }
+            self.apply_choice(choice);
         }
         if let Some(u) = chunk.usage {
             self.pending.push_back(Ok(StreamEvent::Usage(Usage {
                 input_tokens: u.prompt_tokens.unwrap_or(0),
                 output_tokens: u.completion_tokens.unwrap_or(0),
             })));
+        }
+    }
+
+    fn apply_choice(&mut self, choice: WireChunkChoice) {
+        if let Some(delta) = choice.delta {
+            for call in delta.tool_calls {
+                self.add_fragment(call);
+            }
+            if let Some(text) = delta.content.filter(|t| !t.is_empty()) {
+                self.pending.push_back(Ok(StreamEvent::Text(text)));
+            }
+        }
+        if choice.finish_reason.is_some() {
+            self.finish_reason = choice.finish_reason;
         }
     }
 
@@ -215,4 +214,13 @@ impl EventStream for SseStream {
             }
         }
     }
+}
+
+/// The `data:` lines of an event, joined (one space after the colon is not part of the data).
+fn data_payload(event: &str) -> String {
+    event
+        .lines()
+        .filter_map(|line| line.strip_prefix("data:"))
+        .map(|d| d.strip_prefix(' ').unwrap_or(d))
+        .collect()
 }
