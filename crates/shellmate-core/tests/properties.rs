@@ -53,28 +53,32 @@ fn oracle_says_simple(s: &str) -> bool {
     let mut outside = String::new();
     let mut chars = s.chars();
     while let Some(c) = chars.next() {
-        if c == '\'' || c == '"' {
-            let mut closed = false;
-            for d in chars.by_ref() {
-                if d == c {
-                    closed = true;
-                    break;
-                }
-                if d.is_control() || d == '\\' || (c == '"' && matches!(d, '$' | '`' | '!')) {
-                    return false;
-                }
-            }
-            if !closed {
-                return false;
-            }
-            outside.push('q');
-        } else {
+        if c != '\'' && c != '"' {
             outside.push(c);
+            continue;
         }
+        if !quote_closes_cleanly(&mut chars, c) {
+            return false;
+        }
+        outside.push('q');
     }
     outside
         .chars()
         .all(|c| c.is_ascii_alphanumeric() || " \t_./:,+-@%=~#q".contains(c))
+}
+
+/// Read a quoted part up to its closing quote `q`: false if it is unclosed or holds a control character, a
+/// backslash, or (in double quotes) an expansion.
+fn quote_closes_cleanly(chars: &mut impl Iterator<Item = char>, q: char) -> bool {
+    for d in chars {
+        if d == q {
+            return true;
+        }
+        if d.is_control() || d == '\\' || (q == '"' && matches!(d, '$' | '`' | '!')) {
+            return false;
+        }
+    }
+    false
 }
 
 proptest! {
