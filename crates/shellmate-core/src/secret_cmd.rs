@@ -78,81 +78,120 @@ const SHELL_SYNTAX: &str = "|&;<>()$`*?[]{}!#\\";
 /// Split a `cmd:` line into arguments. A leading `~/` of an unquoted word becomes the home directory.
 /// The reason is returned without echoing the line.
 pub fn split(key: &str, line: &str, env: &dyn Env) -> Result<Vec<String>> {
-    let mut args: Vec<String> = Vec::new();
-    let mut cur = String::new();
-    let (mut in_word, mut tilde) = (false, false);
+    let mut words = Words::new(env);
     let mut chars = line.chars().peekable();
-    let finish =
-        |args: &mut Vec<String>, cur: &mut String, in_word: &mut bool, tilde: &mut bool| {
-            if *in_word {
-                let word = std::mem::take(cur);
-                args.push(if *tilde {
-                    expand_home(&word, env).to_string_lossy().into_owned()
-                } else {
-                    word
-                });
-            }
-            *in_word = false;
-            *tilde = false;
-        };
     while let Some(c) = chars.next() {
         match c {
-            ' ' | '\t' => finish(&mut args, &mut cur, &mut in_word, &mut tilde),
-            c if c.is_control() => {
-                return Err(invalid(key, "has a control character or a line break"))
-            }
+            ' ' | '\t' => words.finish(),
+            c if c.is_control() => return Err(invalid(key, CONTROL)),
             '\'' => {
-                in_word = true;
-                loop {
-                    match chars.next() {
-                        Some('\'') => break,
-                        Some(c) if c.is_control() => {
-                            return Err(invalid(key, "has a control character or a line break"))
-                        }
-                        Some(c) => cur.push(c),
-                        None => return Err(invalid(key, "has an unclosed single quote")),
-                    }
-                }
+                words.in_word = true;
+                read_single_quoted(key, &mut chars, &mut words.cur)?;
             }
             '"' => {
-                in_word = true;
-                loop {
-                    match chars.next() {
-                        Some('"') => break,
-                        Some('\\') => match chars.next() {
-                            Some(e @ ('"' | '\\')) => cur.push(e),
-                            _ => return Err(invalid(key, "has a backslash that is not `\\\"` or `\\\\`")),
-                        },
-                        Some(c @ ('$' | '`')) => {
-                            return Err(invalid(key, format!("has `{c}` in double quotes (nothing is expanded; use single quotes)")))
-                        }
-                        Some(c) if c.is_control() => {
-                            return Err(invalid(key, "has a control character or a line break"))
-                        }
-                        Some(c) => cur.push(c),
-                        None => return Err(invalid(key, "has an unclosed double quote")),
-                    }
-                }
+                words.in_word = true;
+                read_double_quoted(key, &mut chars, &mut words.cur)?;
             }
             c if SHELL_SYNTAX.contains(c) => {
                 return Err(invalid(key, format!("has shell syntax (`{c}`)")))
             }
-            '~' if !in_word && chars.peek() == Some(&'/') => {
-                in_word = true;
-                tilde = true;
-                cur.push('~');
+            '~' if !words.in_word && chars.peek() == Some(&'/') => {
+                words.in_word = true;
+                words.tilde = true;
+                words.cur.push('~');
             }
             c => {
-                in_word = true;
-                cur.push(c);
+                words.in_word = true;
+                words.cur.push(c);
             }
         }
     }
-    finish(&mut args, &mut cur, &mut in_word, &mut tilde);
+    words.finish();
+    let args = words.args;
     if args.is_empty() || args[0].is_empty() {
         return Err(invalid(key, "names no program"));
     }
     Ok(args)
+}
+
+const CONTROL: &str = "has a control character or a line break";
+
+/// The words of a `cmd:` line as they are split.
+struct Words<'a> {
+    env: &'a dyn Env,
+    args: Vec<String>,
+    cur: String,
+    in_word: bool,
+    /// The word starts with `~/`, unquoted.
+    tilde: bool,
+}
+
+impl<'a> Words<'a> {
+    fn new(env: &'a dyn Env) -> Self {
+        Self {
+            env,
+            args: Vec::new(),
+            cur: String::new(),
+            in_word: false,
+            tilde: false,
+        }
+    }
+
+    /// End the current word, if there is one.
+    fn finish(&mut self) {
+        if self.in_word {
+            let word = std::mem::take(&mut self.cur);
+            self.args.push(if self.tilde {
+                expand_home(&word, self.env).to_string_lossy().into_owned()
+            } else {
+                word
+            });
+        }
+        self.in_word = false;
+        self.tilde = false;
+    }
+}
+
+/// Read up to the closing `'`. Everything inside is literal.
+fn read_single_quoted(
+    key: &str,
+    chars: &mut impl Iterator<Item = char>,
+    cur: &mut String,
+) -> Result<()> {
+    loop {
+        match chars.next() {
+            Some('\'') => return Ok(()),
+            Some(c) if c.is_control() => return Err(invalid(key, CONTROL)),
+            Some(c) => cur.push(c),
+            None => return Err(invalid(key, "has an unclosed single quote")),
+        }
+    }
+}
+
+/// Read up to the closing `"`. Only `\"` and `\\` are escapes, and nothing is expanded.
+fn read_double_quoted(
+    key: &str,
+    chars: &mut impl Iterator<Item = char>,
+    cur: &mut String,
+) -> Result<()> {
+    loop {
+        match chars.next() {
+            Some('"') => return Ok(()),
+            Some('\\') => match chars.next() {
+                Some(e @ ('"' | '\\')) => cur.push(e),
+                _ => return Err(invalid(key, "has a backslash that is not `\\\"` or `\\\\`")),
+            },
+            Some(c @ ('$' | '`')) => {
+                return Err(invalid(
+                    key,
+                    format!("has `{c}` in double quotes (nothing is expanded; use single quotes)"),
+                ))
+            }
+            Some(c) if c.is_control() => return Err(invalid(key, CONTROL)),
+            Some(c) => cur.push(c),
+            None => return Err(invalid(key, "has an unclosed double quote")),
+        }
+    }
 }
 
 fn is_executable(host: &Host, path: &std::path::Path) -> bool {
@@ -294,21 +333,7 @@ pub fn run(key: &str, line: &str, host: &Host, opts: &CmdOptions) -> Result<Stri
             format!("`{key}`: `{name}` {why}"),
         )
     };
-    let mut cmd = Command::new(&program);
-    cmd.arg0(&args[0]).args(&args[1..]).env_clear();
-    for var in BASE_ENV
-        .iter()
-        .copied()
-        .chain(opts.pass_env.iter().map(String::as_str))
-    {
-        if let Some(v) = host.env.var(var) {
-            cmd.env(var, v);
-        }
-    }
-    cmd.stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    let mut child = cmd
+    let mut child = command(&program, &args, host, opts)
         .spawn()
         .map_err(|e| failed(format!("could not start: {e}")))?;
     let (tx, rx) = mpsc::channel();
@@ -316,41 +341,13 @@ pub fn run(key: &str, line: &str, host: &Host, opts: &CmdOptions) -> Result<Stri
     pump(child.stderr.take().expect("piped"), tx, false);
 
     let deadline = Instant::now() + opts.timeout;
-    let (mut out, mut err) = (Vec::new(), Vec::new());
-    let (mut done, mut status, mut grace) = (0, None, None::<Instant>);
-    let kill = |child: &mut std::process::Child| {
-        let _ = child.kill();
-        let _ = child.wait();
-    };
-    loop {
-        match rx.recv_timeout(Duration::from_millis(10)) {
-            Ok(Piece::Out(b)) => out.extend(b),
-            Ok(Piece::Err(b)) => {
-                if err.len() < MAX_OUTPUT {
-                    err.extend(b);
-                }
+    let done =
+        match wait(&mut child, &rx, deadline) {
+            Ok(done) => done,
+            Err(Stopped::TooMuch) => {
+                return Err(failed(format!("printed more than {MAX_OUTPUT} bytes")))
             }
-            Ok(Piece::Done) => done += 1,
-            Err(_) => {}
-        }
-        if out.len() > MAX_OUTPUT {
-            kill(&mut child);
-            return Err(failed(format!("printed more than {MAX_OUTPUT} bytes")));
-        }
-        if status.is_none() {
-            if let Ok(Some(st)) = child.try_wait() {
-                status = Some(st);
-                // a helper the program left behind may keep the pipes open: wait a moment, not forever, and
-                // never past the timeout: the program is done, so what is left is only stragglers
-                grace = Some((Instant::now() + grace_period()).min(deadline));
-            }
-        }
-        if status.is_some() && (done == 2 || grace.is_some_and(|g| Instant::now() > g)) {
-            break;
-        }
-        if Instant::now() > deadline {
-            kill(&mut child);
-            return Err(Error::new(
+            Err(Stopped::TimedOut) => return Err(Error::new(
                 "config.secret_cmd_failed",
                 format!(
                     "`{key}`: `{name}` did not finish in {}s",
@@ -359,29 +356,18 @@ pub fn run(key: &str, line: &str, host: &Host, opts: &CmdOptions) -> Result<Stri
             )
             .with_hint(
                 "raise `[secrets] cmd_timeout`, or check that the program is not waiting for input",
-            ));
-        }
-    }
-    let status = status.expect("loop ends with a status");
-    if !status.success() {
-        let code = status
-            .code()
-            .map(|c| format!("exit {c}"))
-            .unwrap_or_else(|| "killed by a signal".into());
-        let detail: String = String::from_utf8_lossy(&err)
-            .trim()
-            .chars()
-            .take(200)
-            .collect();
-        let detail = if detail.is_empty() {
-            String::new()
-        } else {
-            format!(": {}", sanitize::escape(&detail))
+            )),
         };
-        return Err(failed(format!("failed ({code}){detail}")));
+    let status = done.status.expect("wait ends with a status");
+    if !status.success() {
+        return Err(failed(format!(
+            "failed ({}){}",
+            exit_reason(status),
+            stderr_detail(&done.err)
+        )));
     }
     let text =
-        String::from_utf8(out).map_err(|_| failed("printed text that is not UTF-8".into()))?;
+        String::from_utf8(done.out).map_err(|_| failed("printed text that is not UTF-8".into()))?;
     let value = text.trim_end_matches(['\n', '\r']);
     if value.is_empty() {
         return Err(Error::new(
@@ -396,6 +382,127 @@ pub fn run(key: &str, line: &str, host: &Host, opts: &CmdOptions) -> Result<Stri
         ));
     }
     Ok(value.to_string())
+}
+
+/// The program with its arguments, no stdin, and only the variables in [`BASE_ENV`] and `pass_env`.
+fn command(program: &std::path::Path, args: &[String], host: &Host, opts: &CmdOptions) -> Command {
+    let mut cmd = Command::new(program);
+    cmd.arg0(&args[0]).args(&args[1..]).env_clear();
+    for var in BASE_ENV
+        .iter()
+        .copied()
+        .chain(opts.pass_env.iter().map(String::as_str))
+    {
+        if let Some(v) = host.env.var(var) {
+            cmd.env(var, v);
+        }
+    }
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    cmd
+}
+
+/// Why the program did not end well.
+fn exit_reason(status: std::process::ExitStatus) -> String {
+    status
+        .code()
+        .map(|c| format!("exit {c}"))
+        .unwrap_or_else(|| "killed by a signal".into())
+}
+
+/// The start of what the program said on stderr, escaped, as `: ...`, or nothing.
+fn stderr_detail(err: &[u8]) -> String {
+    let detail: String = String::from_utf8_lossy(err)
+        .trim()
+        .chars()
+        .take(200)
+        .collect();
+    if detail.is_empty() {
+        String::new()
+    } else {
+        format!(": {}", sanitize::escape(&detail))
+    }
+}
+
+/// Why the program was stopped before it finished.
+enum Stopped {
+    TooMuch,
+    TimedOut,
+}
+
+/// What the program printed, and whether it has exited.
+#[derive(Default)]
+struct Output {
+    out: Vec<u8>,
+    err: Vec<u8>,
+    /// How many of the two pipes are closed.
+    closed: u8,
+    status: Option<std::process::ExitStatus>,
+    /// When to stop waiting for the pipes after the program exited.
+    grace: Option<Instant>,
+}
+
+impl Output {
+    fn receive(&mut self, rx: &mpsc::Receiver<Piece>) {
+        match rx.recv_timeout(Duration::from_millis(10)) {
+            Ok(Piece::Out(b)) => self.out.extend(b),
+            Ok(Piece::Err(b)) => {
+                if self.err.len() < MAX_OUTPUT {
+                    self.err.extend(b);
+                }
+            }
+            Ok(Piece::Done) => self.closed += 1,
+            Err(_) => {}
+        }
+    }
+
+    fn note_exit(&mut self, child: &mut std::process::Child, deadline: Instant) {
+        if self.status.is_some() {
+            return;
+        }
+        if let Ok(Some(st)) = child.try_wait() {
+            self.status = Some(st);
+            // a helper the program left behind may keep the pipes open: wait a moment, not forever, and
+            // never past the timeout: the program is done, so what is left is only stragglers
+            self.grace = Some((Instant::now() + grace_period()).min(deadline));
+        }
+    }
+
+    fn finished(&self) -> bool {
+        self.status.is_some()
+            && (self.closed == 2 || self.grace.is_some_and(|g| Instant::now() > g))
+    }
+}
+
+/// Read the program's output until it exits and its pipes close (or the grace period ends). Over
+/// [`MAX_OUTPUT`] or past the deadline, the program is killed.
+fn wait(
+    child: &mut std::process::Child,
+    rx: &mpsc::Receiver<Piece>,
+    deadline: Instant,
+) -> std::result::Result<Output, Stopped> {
+    let mut output = Output::default();
+    loop {
+        output.receive(rx);
+        if output.out.len() > MAX_OUTPUT {
+            kill(child);
+            return Err(Stopped::TooMuch);
+        }
+        output.note_exit(child, deadline);
+        if output.finished() {
+            return Ok(output);
+        }
+        if Instant::now() > deadline {
+            kill(child);
+            return Err(Stopped::TimedOut);
+        }
+    }
+}
+
+fn kill(child: &mut std::process::Child) {
+    let _ = child.kill();
+    let _ = child.wait();
 }
 
 #[cfg(test)]
