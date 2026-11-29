@@ -153,3 +153,62 @@ pub(super) const SENSITIVE: &[&str] = &[
     "/proc/",
     "/dev/",
 ];
+
+/// `git` subcommands that change the repository or fetch data.
+pub(super) const GIT_CHANGES: &[&str] = &[
+    "push",
+    "reset",
+    "clean",
+    "checkout",
+    "restore",
+    "rebase",
+    "merge",
+    "commit",
+    "rm",
+    "mv",
+    "stash",
+    "tag",
+    "branch",
+    "pull",
+    "fetch",
+    "clone",
+    "am",
+    "apply",
+    "gc",
+    "prune",
+    "filter-branch",
+    "submodule",
+    "worktree",
+    "config",
+    "remote",
+    "init",
+    "add",
+    "cherry-pick",
+    "revert",
+    "switch",
+    "bisect",
+];
+
+/// `pacman` (and `yay`, `paru`) operations that only read, besides the `-Q` family.
+pub(super) const PACMAN_READS: &[&str] = &[
+    "-Ss",
+    "-Si",
+    "-Sl",
+    "-Sg",
+    "-F",
+    "-Fl",
+    "-Fy",
+    "--version",
+    "-V",
+    "-h",
+];
+
+/// Long `tar` options that create or change files.
+pub(super) const TAR_WRITE_OPTIONS: &[&str] = &[
+    "--extract",
+    "--create",
+    "--append",
+    "--update",
+    "--delete",
+    "--get",
+];

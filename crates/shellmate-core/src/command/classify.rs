@@ -121,196 +121,74 @@ fn sensitive_paths(words: &[String], a: &mut Assessment) {
 fn classify_argv(argv: &[String], a: &mut Assessment) {
     let prog = base(&argv[0]);
     let args = &argv[1..];
-    let has = |pred: &dyn Fn(&str) -> bool| args.iter().any(|x| pred(x));
+    flag_by_program(prog, a);
+    flag_by_arguments(prog, args, a);
+    // Redirect-free file readers are fine, but credentials are not.
+    let mut words: Vec<String> = argv.to_vec();
+    words.extend(
+        argv.iter()
+            .filter_map(|w| w.split_once('=').map(|(_, v)| v.to_string())),
+    );
+    sensitive_paths(&words, a);
+}
+
+/// Programs that are risky by what they are, whatever their arguments (after the file destroyers).
+const RISKY_PROGRAMS: &[(&[&str], Risk, &str)] = &[
+    (
+        PRIVILEGE,
+        Risk::High,
+        "runs commands with elevated privileges",
+    ),
+    (PROCESS_CONTROL, Risk::High, "stops processes or the system"),
+    (RUNNERS, Risk::High, "runs other programs or arbitrary code"),
+    (
+        NETWORK,
+        Risk::Medium,
+        "sends or fetches data over the network",
+    ),
+];
+
+fn flag_by_program(prog: &str, a: &mut Assessment) {
     if FILE_DESTROYERS.contains(&prog) || prog.starts_with("mkfs") {
         a.flag(Risk::High, format!("`{prog}` modifies or destroys files"));
     }
-    if PRIVILEGE.contains(&prog) {
-        a.flag(
-            Risk::High,
-            format!("`{prog}` runs commands with elevated privileges"),
-        );
+    for (list, risk, what) in RISKY_PROGRAMS {
+        if list.contains(&prog) {
+            a.flag(*risk, format!("`{prog}` {what}"));
+        }
     }
-    if PROCESS_CONTROL.contains(&prog) {
-        a.flag(
-            Risk::High,
-            format!("`{prog}` stops processes or the system"),
-        );
-    }
-    if RUNNERS.contains(&prog) {
-        a.flag(
-            Risk::High,
-            format!("`{prog}` runs other programs or arbitrary code"),
-        );
-    }
-    if NETWORK.contains(&prog) {
-        a.flag(
-            Risk::Medium,
-            format!("`{prog}` sends or fetches data over the network"),
-        );
-    }
+}
+
+/// Programs that are risky only with some arguments.
+fn flag_by_arguments(prog: &str, args: &[String], a: &mut Assessment) {
     match prog {
-        "systemctl" | "service" | "loginctl" | "machinectl" => {
-            let verb = args
-                .iter()
-                .find(|x| !x.starts_with('-'))
-                .map(String::as_str);
-            let ok = match prog {
-                "service" => args.get(1).is_some_and(|v| v == "status"),
-                _ => verb.is_some_and(|v| SERVICE_READS.contains(&v)) || args.is_empty(),
-            };
-            if !ok {
-                a.flag(
-                    Risk::High,
-                    format!("`{prog}` may change services or the system"),
-                );
-            }
-        }
-        "find"
-            if has(&|x| {
-                matches!(
-                    x,
-                    "-exec"
-                        | "-execdir"
-                        | "-ok"
-                        | "-okdir"
-                        | "-delete"
-                        | "-fprint"
-                        | "-fprintf"
-                        | "-fls"
-                )
-            }) =>
-        {
-            a.flag(
-                Risk::High,
-                "`find` with an action that runs programs or changes files",
-            )
-        }
-        "sed" if has(&|x| x == "-i" || x.starts_with("-i") || x.starts_with("--in-place")) => {
-            a.flag(Risk::High, "`sed -i` edits files")
-        }
-        "sed"
-            if has(&|x| {
-                x.contains(";e")
-                    || x.starts_with('e')
-                    || x.contains("/e")
-                    || x.starts_with('w')
-                    || x.contains(";w")
-            }) =>
-        {
+        "systemctl" | "service" | "loginctl" | "machinectl" => classify_service(prog, args, a),
+        "find" if any_arg(args, is_find_action) => a.flag(
+            Risk::High,
+            "`find` with an action that runs programs or changes files",
+        ),
+        "sed" if any_arg(args, is_sed_in_place) => a.flag(Risk::High, "`sed -i` edits files"),
+        "sed" if any_arg(args, is_sed_script_action) => {
             a.flag(Risk::Medium, "`sed` script may run commands or write files")
         }
-        "git" => {
-            if has(&|x| {
-                x == "-c"
-                    || x.starts_with("--exec-path")
-                    || x == "--git-dir"
-                    || x.starts_with("--config-env")
-            }) {
-                a.flag(Risk::High, "`git -c` can run arbitrary programs");
-            }
-            let sub = args
-                .iter()
-                .find(|x| !x.starts_with('-'))
-                .map(String::as_str);
-            if matches!(
-                sub,
-                Some(
-                    "push"
-                        | "reset"
-                        | "clean"
-                        | "checkout"
-                        | "restore"
-                        | "rebase"
-                        | "merge"
-                        | "commit"
-                        | "rm"
-                        | "mv"
-                        | "stash"
-                        | "tag"
-                        | "branch"
-                        | "pull"
-                        | "fetch"
-                        | "clone"
-                        | "am"
-                        | "apply"
-                        | "gc"
-                        | "prune"
-                        | "filter-branch"
-                        | "submodule"
-                        | "worktree"
-                        | "config"
-                        | "remote"
-                        | "init"
-                        | "add"
-                        | "cherry-pick"
-                        | "revert"
-                        | "switch"
-                        | "bisect"
-                )
-            ) && !(sub == Some("branch") && args.len() == 1)
-                && !(sub == Some("remote") && args.len() == 1)
-                && !(sub == Some("stash") && args.get(1).is_some_and(|x| x == "list"))
-            {
-                a.flag(
-                    Risk::Medium,
-                    format!(
-                        "`git {}` changes the repository or fetches data",
-                        sub.unwrap_or("")
-                    ),
-                );
-            }
-        }
-        "man" if has(&|x| x.starts_with('-') && x != "-k" && x != "-f" || x.contains('/')) => {
+        "git" => classify_git(args, a),
+        "man" if any_arg(args, is_risky_man_arg) => {
             a.flag(Risk::High, "`man` option or path can run programs")
         }
-        "pacman" | "yay" | "paru" => {
-            let first = args.first().map(String::as_str).unwrap_or("");
-            let read_only = first.starts_with("-Q")
-                || matches!(
-                    first,
-                    "-Ss"
-                        | "-Si"
-                        | "-Sl"
-                        | "-Sg"
-                        | "-F"
-                        | "-Fl"
-                        | "-Fy"
-                        | "--version"
-                        | "-V"
-                        | "-h"
-                );
-            if !read_only {
-                a.flag(
-                    Risk::High,
-                    format!("`{prog}` may install, remove or upgrade packages"),
-                );
-            }
-        }
+        "pacman" | "yay" | "paru" => classify_pacman(prog, args, a),
         p if PACKAGE_MANAGERS.contains(&p) => {
-            if has(&|x| PACKAGE_MUTATIONS.contains(&x)) {
+            if any_arg(args, |x| PACKAGE_MUTATIONS.contains(&x)) {
                 a.flag(
                     Risk::High,
                     format!("`{p}` may install, remove or run packages"),
                 );
             }
         }
-        "ln" if has(&|x| x.starts_with('-') && x.contains('f')) => {
+        "ln" if any_arg(args, |x| x.starts_with('-') && x.contains('f')) => {
             a.flag(Risk::High, "`ln -f` overwrites files")
         }
         "tar" => {
-            let writes = has(&|x| {
-                (x.starts_with('-')
-                    && !x.starts_with("--")
-                    && x.chars().any(|c| "xcrud".contains(c)))
-                    || matches!(
-                        x,
-                        "--extract" | "--create" | "--append" | "--update" | "--delete" | "--get"
-                    )
-            }) || args
-                .first()
-                .is_some_and(|x| !x.starts_with('-') && x.chars().any(|c| "xcrud".contains(c)));
-            if writes {
+            if tar_writes(args) {
                 a.flag(Risk::Medium, "`tar` creates or changes files");
             }
         }
@@ -321,11 +199,101 @@ fn classify_argv(argv: &[String], a: &mut Assessment) {
         }
         _ => {}
     }
-    // Redirect-free file readers are fine, but credentials are not.
-    let mut words: Vec<String> = argv.to_vec();
-    words.extend(
-        argv.iter()
-            .filter_map(|w| w.split_once('=').map(|(_, v)| v.to_string())),
-    );
-    sensitive_paths(&words, a);
+}
+
+fn any_arg(args: &[String], pred: impl Fn(&str) -> bool) -> bool {
+    args.iter().any(|x| pred(x))
+}
+
+/// The first argument that is not an option (the verb or subcommand).
+fn first_word(args: &[String]) -> Option<&str> {
+    args.iter()
+        .find(|x| !x.starts_with('-'))
+        .map(String::as_str)
+}
+
+fn classify_service(prog: &str, args: &[String], a: &mut Assessment) {
+    let ok = match prog {
+        "service" => args.get(1).is_some_and(|v| v == "status"),
+        _ => first_word(args).is_some_and(|v| SERVICE_READS.contains(&v)) || args.is_empty(),
+    };
+    if !ok {
+        a.flag(
+            Risk::High,
+            format!("`{prog}` may change services or the system"),
+        );
+    }
+}
+
+fn is_find_action(x: &str) -> bool {
+    matches!(
+        x,
+        "-exec" | "-execdir" | "-ok" | "-okdir" | "-delete" | "-fprint" | "-fprintf" | "-fls"
+    )
+}
+
+fn is_sed_in_place(x: &str) -> bool {
+    x == "-i" || x.starts_with("-i") || x.starts_with("--in-place")
+}
+
+fn is_sed_script_action(x: &str) -> bool {
+    x.contains(";e")
+        || x.starts_with('e')
+        || x.contains("/e")
+        || x.starts_with('w')
+        || x.contains(";w")
+}
+
+fn is_risky_man_arg(x: &str) -> bool {
+    x.starts_with('-') && x != "-k" && x != "-f" || x.contains('/')
+}
+
+fn classify_git(args: &[String], a: &mut Assessment) {
+    if any_arg(args, is_git_program_option) {
+        a.flag(Risk::High, "`git -c` can run arbitrary programs");
+    }
+    let Some(sub) = first_word(args).filter(|s| GIT_CHANGES.contains(s)) else {
+        return;
+    };
+    if !is_git_listing(sub, args) {
+        a.flag(
+            Risk::Medium,
+            format!("`git {sub}` changes the repository or fetches data"),
+        );
+    }
+}
+
+fn is_git_program_option(x: &str) -> bool {
+    x == "-c" || x.starts_with("--exec-path") || x == "--git-dir" || x.starts_with("--config-env")
+}
+
+/// The read-only forms of subcommands that otherwise change things: `git branch`, `git remote`,
+/// `git stash list`.
+fn is_git_listing(sub: &str, args: &[String]) -> bool {
+    match sub {
+        "branch" | "remote" => args.len() == 1,
+        "stash" => args.get(1).is_some_and(|x| x == "list"),
+        _ => false,
+    }
+}
+
+fn classify_pacman(prog: &str, args: &[String], a: &mut Assessment) {
+    let first = args.first().map(String::as_str).unwrap_or("");
+    let read_only = first.starts_with("-Q") || PACMAN_READS.contains(&first);
+    if !read_only {
+        a.flag(
+            Risk::High,
+            format!("`{prog}` may install, remove or upgrade packages"),
+        );
+    }
+}
+
+fn tar_writes(args: &[String]) -> bool {
+    let writing_mode = |x: &str| x.chars().any(|c| "xcrud".contains(c));
+    any_arg(args, |x| {
+        (x.starts_with('-') && !x.starts_with("--") && writing_mode(x))
+            || TAR_WRITE_OPTIONS.contains(&x)
+    }) || args
+        .first()
+        .is_some_and(|x| !x.starts_with('-') && writing_mode(x))
 }
