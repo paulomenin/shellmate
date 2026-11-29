@@ -216,29 +216,64 @@ fn render(req: &ApprovalRequest, width: usize, utf8: bool, p: &dyn Presenter) ->
         ("+-", "|", "+-", "-")
     };
     let dim = |s: &str| p.label(Tone::Muted, s);
-    let (tl_s, v_s, bl_s) = (dim(tl), dim(v), dim(bl));
-    let read = req.kind == ApprovalKind::Read;
-    let title = if read {
+    let frame = Frame {
+        bar: v,
+        v_s: dim(v),
+        bl_s: dim(bl),
+    };
+    let title = if req.kind == ApprovalKind::Read {
         " shellmate wants to read a file "
     } else {
         " shellmate wants to run a command "
     };
     let rule = h.repeat(width.saturating_sub(title.chars().count() + 4).clamp(3, 60));
-    let mut o = format!("{tl_s}{}{}\r\n", p.label(Tone::Info, title), dim(&rule));
-    let cmd = sanitize::escape(&req.command);
-    let lead = if read { "read: " } else { "$ " };
-    o.push_str(&wrap(
-        &cmd,
+    let mut o = format!(
+        "{}{}{}\r\n",
+        dim(tl),
+        p.label(Tone::Info, title),
+        dim(&rule)
+    );
+    o.push_str(&command_lines(req, width, &frame));
+    o.push_str(&details(req, width, &frame, p));
+    o.push_str(&format!("{}\r\n", frame.v_s));
+    o.push_str(&choices(req, &frame, p));
+    o
+}
+
+/// The left side of the prompt's box, styled.
+struct Frame {
+    /// The bar as plain text, to measure it.
+    bar: &'static str,
+    v_s: String,
+    bl_s: String,
+}
+
+/// The command (or the file to read), escaped and wrapped.
+fn command_lines(req: &ApprovalRequest, width: usize, f: &Frame) -> String {
+    let lead = if req.kind == ApprovalKind::Read {
+        "read: "
+    } else {
+        "$ "
+    };
+    let mut o = wrap(
+        &sanitize::escape(&req.command),
         width,
-        v.chars().count() + 2 + lead.chars().count(),
-        &format!("{v_s}  {lead}"),
-        &format!("{v_s}    "),
-    ));
+        f.bar.chars().count() + 2 + lead.chars().count(),
+        &format!("{}  {lead}", f.v_s),
+        &format!("{}    ", f.v_s),
+    );
     o.push_str("\r\n");
+    o
+}
+
+/// Where it runs, its risk (not for a read), and what looks dangerous.
+fn details(req: &ApprovalRequest, width: usize, f: &Frame, p: &dyn Presenter) -> String {
+    let v_s = &f.v_s;
+    let mut o = String::new();
     if let Some(cwd) = &req.cwd {
         o.push_str(&format!("{v_s}  in: {}\r\n", sanitize::escape(cwd)));
     }
-    if !read {
+    if req.kind != ApprovalKind::Read {
         let tone = match req.risk {
             Risk::Low => Tone::Success,
             Risk::Medium => Tone::Warning,
@@ -253,46 +288,97 @@ fn render(req: &ApprovalRequest, width: usize, utf8: bool, p: &dyn Presenter) ->
         o.push_str(&wrap(
             &sanitize::escape(r),
             width,
-            v.chars().count() + 2 + 2,
+            f.bar.chars().count() + 2 + 2,
             &format!("{v_s}  {} ", p.label(Tone::Warning, "!")),
             &format!("{v_s}    "),
         ));
         o.push_str("\r\n");
     }
-    o.push_str(&format!("{v_s}\r\n"));
-    let key = |tone, k: &str| p.label(tone, k);
-    if read {
-        o.push_str(&format!(
-            "{v_s}  {} read it   {} deny (Enter, Esc and Ctrl-C deny)\r\n",
-            key(Tone::Success, "[y]"),
-            key(Tone::Error, "[n]")
-        ));
-        o.push_str(&format!("{bl_s} choice (n): "));
-    } else if req.risk == Risk::High {
+    o
+}
+
+/// The answers the person can give, and the question.
+fn choices(req: &ApprovalRequest, f: &Frame, p: &dyn Presenter) -> String {
+    let (v_s, bl_s) = (&f.v_s, &f.bl_s);
+    if req.kind == ApprovalKind::Read {
+        return format!(
+            "{v_s}  {} read it   {} deny (Enter, Esc and Ctrl-C deny)\r\n{bl_s} choice (n): ",
+            p.label(Tone::Success, "[y]"),
+            p.label(Tone::Error, "[n]")
+        );
+    }
+    if req.risk == Risk::High {
         let buffer = if req.can_buffer {
             ", b + Enter to put it in your prompt"
         } else {
             ""
         };
-        o.push_str(&format!(
-            "{v_s}  type {} + Enter to run it{buffer}; anything else denies\r\n",
+        return format!(
+            "{v_s}  type {} + Enter to run it{buffer}; anything else denies\r\n{bl_s} answer: ",
             p.label(Tone::Error, "yes")
-        ));
-        o.push_str(&format!("{bl_s} answer: "));
-    } else {
-        let buffer = if req.can_buffer {
-            format!("   {} put it in my prompt", key(Tone::Info, "[b]"))
-        } else {
-            String::new()
-        };
-        o.push_str(&format!(
-            "{v_s}  {} run   {} deny{buffer} (Enter, Esc and Ctrl-C deny)\r\n",
-            key(Tone::Success, "[y]"),
-            key(Tone::Error, "[n]")
-        ));
-        o.push_str(&format!("{bl_s} choice (n): "));
+        );
     }
-    o
+    let buffer = if req.can_buffer {
+        format!("   {} put it in my prompt", p.label(Tone::Info, "[b]"))
+    } else {
+        String::new()
+    };
+    format!(
+        "{v_s}  {} run   {} deny{buffer} (Enter, Esc and Ctrl-C deny)\r\n{bl_s} choice (n): ",
+        p.label(Tone::Success, "[y]"),
+        p.label(Tone::Error, "[n]")
+    )
+}
+
+/// High risk: the person types `yes` (or `b`) and Enter. Anything else denies.
+fn read_typed_answer(t: &Raw, deadline: Instant, req: &ApprovalRequest) -> Choice {
+    let mut typed = String::new();
+    loop {
+        match read_key(t, deadline) {
+            Key::Char(c) if c.is_ascii_graphic() && typed.len() < 8 => {
+                typed.push(c as char);
+                t.write(&(c as char).to_string());
+            }
+            Key::Backspace => {
+                if typed.pop().is_some() {
+                    t.write("\x08 \x08");
+                }
+            }
+            Key::Enter => {
+                return match typed.as_str() {
+                    "yes" => Choice::Run,
+                    "b" if req.can_buffer => Choice::ToBuffer,
+                    _ => Choice::Deny,
+                }
+            }
+            Key::Ignored | Key::Char(_) => {}
+            Key::Abort => return Choice::Deny,
+        }
+    }
+}
+
+/// Lower risk, or a read: one key answers. Anything but `y` (or `b`) denies.
+fn read_single_key(t: &Raw, deadline: Instant, req: &ApprovalRequest) -> Choice {
+    loop {
+        match read_key(t, deadline) {
+            Key::Char(b'y') => return Choice::Run,
+            Key::Char(b'b') if req.kind == ApprovalKind::Run && req.can_buffer => {
+                return Choice::ToBuffer
+            }
+            Key::Ignored => continue,
+            _ => return Choice::Deny,
+        }
+    }
+}
+
+/// What the prompt says after the answer.
+fn verdict(choice: &Choice, req: &ApprovalRequest) -> (Tone, &'static str) {
+    match choice {
+        Choice::Run if req.kind == ApprovalKind::Read => (Tone::Success, "read"),
+        Choice::Run => (Tone::Success, "run"),
+        Choice::Deny => (Tone::Error, "denied"),
+        Choice::ToBuffer => (Tone::Info, "to your prompt"),
+    }
 }
 
 impl Approver for TtyApprover {
@@ -307,47 +393,11 @@ impl Approver for TtyApprover {
         let p = present::presenter(self.caps);
         t.write(&render(req, t.width(), self.caps.unicode, &*p));
         let choice = if req.risk == Risk::High {
-            let mut typed = String::new();
-            loop {
-                match read_key(&t, deadline) {
-                    Key::Char(c) if c.is_ascii_graphic() && typed.len() < 8 => {
-                        typed.push(c as char);
-                        t.write(&(c as char).to_string());
-                    }
-                    Key::Backspace => {
-                        if typed.pop().is_some() {
-                            t.write("\x08 \x08");
-                        }
-                    }
-                    Key::Enter => {
-                        break match typed.as_str() {
-                            "yes" => Choice::Run,
-                            "b" if req.can_buffer => Choice::ToBuffer,
-                            _ => Choice::Deny,
-                        }
-                    }
-                    Key::Ignored | Key::Char(_) => {}
-                    Key::Abort => break Choice::Deny,
-                }
-            }
+            read_typed_answer(&t, deadline, req)
         } else {
-            loop {
-                match read_key(&t, deadline) {
-                    Key::Char(b'y') => break Choice::Run,
-                    Key::Char(b'b') if req.kind == ApprovalKind::Run && req.can_buffer => {
-                        break Choice::ToBuffer
-                    }
-                    Key::Ignored => continue,
-                    _ => break Choice::Deny,
-                }
-            }
+            read_single_key(&t, deadline, req)
         };
-        let (tone, said) = match choice {
-            Choice::Run if req.kind == ApprovalKind::Read => (Tone::Success, "read"),
-            Choice::Run => (Tone::Success, "run"),
-            Choice::Deny => (Tone::Error, "denied"),
-            Choice::ToBuffer => (Tone::Info, "to your prompt"),
-        };
+        let (tone, said) = verdict(&choice, req);
         t.write(&format!("{}\r\n", p.label(tone, said)));
         choice
     }
