@@ -42,22 +42,10 @@ fn only_styles(s: &str) -> bool {
     let mut i = 0;
     while i < b.len() {
         if b[i] == '\u{1b}' {
-            if i > 0 && b[i - 1] == '\r' && b.get(i + 1) == Some(&'[') && b.get(i + 2) == Some(&'K')
-            {
-                i += 3;
-                continue;
-            }
-            if b.get(i + 1) != Some(&'[') {
+            let Some(next) = escape_end(&b, i) else {
                 return false;
-            }
-            let mut j = i + 2;
-            while j < b.len() && (b[j].is_ascii_digit() || b[j] == ';') {
-                j += 1;
-            }
-            if b.get(j) != Some(&'m') {
-                return false;
-            }
-            i = j + 1;
+            };
+            i = next;
             continue;
         }
         if b[i].is_control() && !matches!(b[i], '\n' | '\r') {
@@ -66,6 +54,23 @@ fn only_styles(s: &str) -> bool {
         i += 1;
     }
     true
+}
+
+/// Where the escape at `i` ends, when it is a line clear after `\r` or an SGR (`ESC [ digits;... m`).
+fn escape_end(b: &[char], i: usize) -> Option<usize> {
+    if i > 0 && b[i - 1] == '\r' && b.get(i + 1) == Some(&'[') && b.get(i + 2) == Some(&'K') {
+        return Some(i + 3);
+    }
+    if b.get(i + 1) != Some(&'[') {
+        return None;
+    }
+    let j = i
+        + 2
+        + b[i + 2..]
+            .iter()
+            .take_while(|c| c.is_ascii_digit() || **c == ';')
+            .count();
+    (b.get(j) == Some(&'m')).then_some(j + 1)
 }
 
 /// The numeric parameters of every style in `s`.
