@@ -128,48 +128,56 @@ fn only_our_escapes(s: &str) -> bool {
     let mut i = 0;
     while i < b.len() {
         match b[i] {
-            '\u{1b}' => {
-                if i > 0
-                    && b[i - 1] == '\r'
-                    && b.get(i + 1) == Some(&'[')
-                    && b.get(i + 2) == Some(&'K')
-                {
-                    i += 3;
+            '\u{1b}' => match escape_end(&b, i) {
+                Some(next) => {
+                    i = next;
                     continue;
                 }
-                if b.get(i + 1) != Some(&'[') {
-                    return false;
-                }
-                let mut j = i + 2;
-                while j < b.len() && (b[j].is_ascii_digit() || b[j] == ';') {
-                    j += 1;
-                }
-                if b.get(j) != Some(&'m') {
-                    return false;
-                }
-                i = j + 1;
-                continue;
-            }
-            '\r' => {
-                if !(b.get(i + 1) == Some(&'\u{1b}')
-                    && b.get(i + 2) == Some(&'[')
-                    && b.get(i + 3) == Some(&'K'))
-                {
-                    return false;
-                }
-            }
+                None => return false,
+            },
+            // a carriage return only to clear the line
+            '\r' if clears_line_at(&b, i + 1) => {}
             '\n' => {}
-            c if c.is_control() => return false,
-            '\u{200b}'..='\u{200f}'
-            | '\u{202a}'..='\u{202e}'
-            | '\u{2060}'..='\u{2064}'
-            | '\u{2066}'..='\u{2069}'
-            | '\u{feff}' => return false,
+            c if c.is_control() || is_invisible_format(c) => return false,
             _ => {}
         }
         i += 1;
     }
     true
+}
+
+/// `ESC [ K` starts at `at`.
+fn clears_line_at(b: &[char], at: usize) -> bool {
+    b.get(at) == Some(&'\u{1b}') && b.get(at + 1) == Some(&'[') && b.get(at + 2) == Some(&'K')
+}
+
+/// Where the escape at `i` ends, when it is one of ours: a line clear after `\r`, or an SGR (`ESC [ digits;... m`).
+fn escape_end(b: &[char], i: usize) -> Option<usize> {
+    if i > 0 && b[i - 1] == '\r' && clears_line_at(b, i) {
+        return Some(i + 3);
+    }
+    if b.get(i + 1) != Some(&'[') {
+        return None;
+    }
+    let j = i
+        + 2
+        + b[i + 2..]
+            .iter()
+            .take_while(|c| c.is_ascii_digit() || **c == ';')
+            .count();
+    (b.get(j) == Some(&'m')).then_some(j + 1)
+}
+
+/// Zero-width and direction characters that could hide or reorder text.
+fn is_invisible_format(c: char) -> bool {
+    matches!(
+        c,
+        '\u{200b}'..='\u{200f}'
+            | '\u{202a}'..='\u{202e}'
+            | '\u{2060}'..='\u{2064}'
+            | '\u{2066}'..='\u{2069}'
+            | '\u{feff}'
+    )
 }
 
 fn alphanumerics(s: &str) -> Vec<char> {
