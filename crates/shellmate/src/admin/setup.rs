@@ -267,37 +267,54 @@ fn gather(
                 Ok(local_backend(preset, chosen, key, ""))
             }
             Place::Remote { key_env } => {
-                if !*consented {
-                    consent(p, kind, preset.name)?;
-                    *consented = true;
-                }
-                let var = key_env.filter(|_| cand.detected && !again);
-                let key = match (var, key_env) {
-                    (Some(v), _) => {
-                        p.say(&format!("using the key in {v}"));
-                        Some(KeyRef::Env(v.to_string()))
-                    }
-                    (None, Some(v)) => {
-                        if !cand.detected {
-                            p.say(&format!("{v} is not set in this shell."));
-                        }
-                        ask_key(p, Some(v), true)?
-                    }
-                    (None, None) => ask_key(p, None, false)?,
-                };
+                ensure_consent(p, kind, preset.name, consented)?;
+                let key = remote_key(p, *key_env, cand, again)?;
                 Ok(remote_backend(preset, key, ""))
             }
         },
         Pick::Custom => {
             let url = ask_url(p)?;
-            if !is_loopback_url(&url) && !*consented {
-                consent(p, kind, &url)?;
-                *consented = true;
+            if !is_loopback_url(&url) {
+                ensure_consent(p, kind, &url, consented)?;
             }
             let key = ask_key(p, None, false)?;
             Ok(custom_backend(&url, key, ""))
         }
     }
+}
+
+/// Ask for consent to send data to `name`, once per setup.
+fn ensure_consent(
+    p: &mut dyn Prompter,
+    kind: Kind,
+    name: &str,
+    consented: &mut bool,
+) -> Result<()> {
+    if !*consented {
+        consent(p, kind, name)?;
+        *consented = true;
+    }
+    Ok(())
+}
+
+/// The key of a hosted service: the variable that was found set (unless this is a second try), or asked for.
+fn remote_key(
+    p: &mut dyn Prompter,
+    key_env: Option<&'static str>,
+    cand: &Candidate,
+    again: bool,
+) -> Result<Option<KeyRef>> {
+    let Some(v) = key_env else {
+        return ask_key(p, None, false);
+    };
+    if cand.detected && !again {
+        p.say(&format!("using the key in {v}"));
+        return Ok(Some(KeyRef::Env(v.to_string())));
+    }
+    if !cand.detected {
+        p.say(&format!("{v} is not set in this shell."));
+    }
+    ask_key(p, Some(v), true)
 }
 
 fn ask_port(p: &mut dyn Prompter, default: u16) -> Result<u16> {
@@ -553,67 +570,29 @@ pub fn setup(explicit: Option<&Path>, a: SetupArgs) -> Result<String> {
         );
     }
     let mut term = Terminal;
-    let shell = a
-        .shell
-        .clone()
-        .or_else(|| shell_name(&SystemEnv))
-        .unwrap_or_default();
-    let shell = if ["fish", "zsh", "bash"].contains(&shell.as_str()) {
-        shell
-    } else if interactive {
-        term.ask("shell (fish, zsh, bash)", "bash")
-    } else {
-        return Err(
-            Error::new("setup.no_shell", "cannot tell which shell to set up")
-                .with_hint("pass --shell fish|zsh|bash"),
-        );
-    };
+    let shell = resolve_shell(&a, interactive, &mut term)?;
     let ui = crate::commands::ui::stdout();
     println!("{} {shell}", ui.label(Tone::Muted, "shell:"));
 
-    let mut out = String::new();
-    let mut reminders: Vec<String> = Vec::new();
     let path = config_path(explicit, &SystemEnv);
-    if path.exists() {
+    let reminders = if path.exists() {
         // nothing to ask: the config that is there is kept
-        out.push_str(&format!(
-            "{} {}\n",
+        println!(
+            "{} {}",
             ui.label(Tone::Muted, "keeping existing"),
             path.display()
-        ));
+        );
+        Vec::new()
     } else {
-        let svc = Services {
-            env: &SystemEnv,
-            probe: &probe_port,
-            connect: &real_connect,
+        let Some((written, reminders)) =
+            create_config(explicit, &a, interactive, &mut term, &shell)?
+        else {
+            return Ok(ui.status(Tone::Warning, "setup cancelled"));
         };
-        let chosen = if interactive {
-            guided(&mut term, &svc)
-        } else {
-            from_args(&a, &svc)
-        };
-        let chosen = match chosen {
-            Err(e) if e.code == "setup.cancelled" => {
-                return Ok(ui.status(Tone::Warning, "setup cancelled"))
-            }
-            other => other?,
-        };
-        let text = template_with(&chosen.main, chosen.checker.as_ref(), Some(&shell))?;
-        out.push_str(&write_config(explicit, text, false)?);
-        // a key that is named but not set yet is the one thing left for the person to do
-        for b in std::iter::once(&chosen.main).chain(chosen.checker.as_ref()) {
-            if let Some(KeyRef::Env(name)) =
-                b.api_key.as_deref().and_then(|k| KeyRef::parse(k).ok())
-            {
-                if SystemEnv.nonempty(&name).is_none() && !reminders.contains(&name) {
-                    reminders.push(name);
-                }
-            }
-        }
-    }
-    print!("{out}");
-    out.clear();
-    out.push_str(&install_shell(&shell, a.yes, false, false)?);
+        print!("{written}");
+        reminders
+    };
+    let mut out = install_shell(&shell, a.yes, false, false)?;
     let (report, _) = doctor(explicit, false);
     out.push('\n');
     out.push_str(&report);
@@ -632,4 +611,66 @@ pub fn setup(explicit: Option<&Path>, a: SetupArgs) -> Result<String> {
         "try it: type `find the large files here` and press alt+m",
     ));
     Ok(out)
+}
+
+/// The shell to set up: from `--shell` or the environment, else asked (interactive) or an error.
+fn resolve_shell(a: &SetupArgs, interactive: bool, term: &mut Terminal) -> Result<String> {
+    let shell = a
+        .shell
+        .clone()
+        .or_else(|| shell_name(&SystemEnv))
+        .unwrap_or_default();
+    if ["fish", "zsh", "bash"].contains(&shell.as_str()) {
+        Ok(shell)
+    } else if interactive {
+        Ok(term.ask("shell (fish, zsh, bash)", "bash"))
+    } else {
+        Err(
+            Error::new("setup.no_shell", "cannot tell which shell to set up")
+                .with_hint("pass --shell fish|zsh|bash"),
+        )
+    }
+}
+
+/// Choose the models (asking, or from the flags) and write the config. Returns what was written and the key
+/// variables that still need setting, or `None` when the person cancelled.
+fn create_config(
+    explicit: Option<&Path>,
+    a: &SetupArgs,
+    interactive: bool,
+    term: &mut Terminal,
+    shell: &str,
+) -> Result<Option<(String, Vec<String>)>> {
+    let svc = Services {
+        env: &SystemEnv,
+        probe: &probe_port,
+        connect: &real_connect,
+    };
+    let chosen = if interactive {
+        guided(term, &svc)
+    } else {
+        from_args(a, &svc)
+    };
+    let chosen = match chosen {
+        Err(e) if e.code == "setup.cancelled" => return Ok(None),
+        other => other?,
+    };
+    let text = template_with(&chosen.main, chosen.checker.as_ref(), Some(shell))?;
+    let written = write_config(explicit, text, false)?;
+    Ok(Some((written, unset_key_vars(&chosen))))
+}
+
+/// Key variables the config names that are not set yet: the one thing left for the person to do.
+fn unset_key_vars(chosen: &Chosen) -> Vec<String> {
+    let mut names: Vec<String> = Vec::new();
+    for b in std::iter::once(&chosen.main).chain(chosen.checker.as_ref()) {
+        let Some(KeyRef::Env(name)) = b.api_key.as_deref().and_then(|k| KeyRef::parse(k).ok())
+        else {
+            continue;
+        };
+        if SystemEnv.nonempty(&name).is_none() && !names.contains(&name) {
+            names.push(name);
+        }
+    }
+    names
 }
