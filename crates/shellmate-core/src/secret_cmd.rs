@@ -469,6 +469,10 @@ impl Output {
         }
     }
 
+    fn over_limit(&self) -> bool {
+        self.out.len() > MAX_OUTPUT
+    }
+
     fn finished(&self) -> bool {
         self.status.is_some()
             && (self.closed == 2 || self.grace.is_some_and(|g| Instant::now() > g))
@@ -485,7 +489,7 @@ fn wait(
     let mut output = Output::default();
     loop {
         output.receive(rx);
-        if output.out.len() > MAX_OUTPUT {
+        if output.over_limit() {
             kill(child);
             return Err(Stopped::TooMuch);
         }

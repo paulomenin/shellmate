@@ -266,6 +266,33 @@ fn a_program_that_does_not_finish_is_stopped() {
 }
 
 #[test]
+fn a_program_stopped_for_its_timeout_is_gone_when_the_error_returns() {
+    // The program writes its pid and then waits. On the timeout it is killed and reaped before `run` returns,
+    // so no process is left behind with that pid.
+    let dir = std::env::temp_dir().join(format!("sm-secret-kill-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let pid_file = dir.join("pid");
+    let opts = CmdOptions {
+        timeout: crate::limits::scaled(Duration::from_millis(300)),
+        ..Default::default()
+    };
+    let line = format!(
+        "/bin/sh -c 'echo $$ > {}; exec sleep 30'",
+        pid_file.display()
+    );
+    let e = run("k", &line, &real("/usr/bin:/bin"), &opts).unwrap_err();
+    assert!(e.message.contains("did not finish"));
+    let pid = std::fs::read_to_string(&pid_file).expect("the program started before the timeout");
+    let alive = std::process::Command::new("/bin/sh")
+        .args(["-c", &format!("kill -0 {} 2>/dev/null", pid.trim())])
+        .status()
+        .unwrap()
+        .success();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(!alive, "the timed-out program is still running");
+}
+
+#[test]
 fn a_helper_left_holding_the_pipes_does_not_hang_the_lookup() {
     // the program prints the key and exits, but a background process keeps stdout open
     let line = "/bin/sh -c 'echo sk-bg; (exec sleep 30) &'";
