@@ -83,24 +83,12 @@ impl ProjectInfo {
 pub fn project(cwd: &Path, home: Option<&Path>, fs: &dyn Fs) -> Option<ProjectInfo> {
     let mut labels: Vec<&str> = Vec::new();
     let mut files: Vec<&str> = Vec::new();
-    let mut dir = Some(cwd);
-    for _ in 0..=MAX_ANCESTORS {
-        let Some(d) = dir else { break };
-        for (name, label) in MARKERS {
-            if is_file(fs, &d.join(name)) {
-                if !labels.contains(label) {
-                    labels.push(label);
-                }
-                if !files.contains(name) {
-                    files.push(name);
-                }
-            }
-        }
+    for d in cwd.ancestors().take(MAX_ANCESTORS + 1) {
+        add_markers(fs, d, &mut labels, &mut files);
         // stop at the repository root and never walk into or above the home directory
         if fs.metadata(&d.join(".git")).is_ok() || home == Some(d) {
             break;
         }
-        dir = d.parent();
     }
     if labels.is_empty() {
         return None;
@@ -109,6 +97,27 @@ pub fn project(cwd: &Path, home: Option<&Path>, fs: &dyn Fs) -> Option<ProjectIn
         kinds: labels,
         files,
     })
+}
+
+/// Note the marker files in `dir` and the kinds of project they mean, each once.
+fn add_markers(
+    fs: &dyn Fs,
+    dir: &Path,
+    labels: &mut Vec<&'static str>,
+    files: &mut Vec<&'static str>,
+) {
+    for (name, label) in MARKERS {
+        if is_file(fs, &dir.join(name)) {
+            push_unique(labels, label);
+            push_unique(files, name);
+        }
+    }
+}
+
+fn push_unique<'a>(list: &mut Vec<&'a str>, item: &'a str) {
+    if !list.contains(&item) {
+        list.push(item);
+    }
 }
 
 // ---- git ----------------------------------------------------------------------------------------------------
