@@ -1,11 +1,11 @@
 //! The lifecycle of one request: resolve the conversation, try the providers in order, check the
 //! suggestion, record the turn.
 
-use super::attempt::TurnOptions;
+use super::attempt::{Attempt, Failure, TurnOptions};
 use super::native::ToolMode;
-use super::request::Convo;
+use super::request::{Built, Convo};
 use super::turn::{micros_since, Sent, Timing};
-use super::{Action, Emit, Engine, Outcome, Report};
+use super::{Action, Emit, Engine, Gathered, Outcome, ProviderSpec, Report};
 use crate::conversation::{self, Active};
 use crate::envelope::Envelope;
 use crate::present::{Remark, Tone};
@@ -60,9 +60,6 @@ impl Engine {
             return self.new_conversation(env, on_text);
         }
         self.require_a_provider()?;
-        // `generate` is command-only: the model's own words are not shown live (tool notices still are).
-        let show_text = action != Action::Generate;
-        let cwd = env.cwd.clone();
         let run_started = Instant::now();
         let gathered = self.prefetch(env).await;
         let context_us = run_started.elapsed().as_micros() as u64;
@@ -79,91 +76,131 @@ impl Engine {
             "request_id": rid,
         });
         self.audit_request_started(&ctx, env, &convo);
-        let started = Instant::now();
+        let turn = TurnInput {
+            action,
+            env,
+            convo: &convo,
+            gathered: &gathered,
+            rid,
+            ctx,
+            run_started,
+            context_us,
+            started: Instant::now(),
+        };
         let mut last_error = None;
-        'providers: for spec in &self.providers {
-            let mut mode = self.tool_mode(spec, action, true).await;
-            let (built, attempt, llm_started) = loop {
-                let mut built = self.build_request(action, env, spec, &convo, &gathered, mode)?;
-                built.request.request_id = rid.clone();
-                let llm_started = Instant::now();
-                match self
-                    .attempt(
-                        spec,
-                        std::mem::take(&mut built.request),
-                        TurnOptions {
-                            show_text,
-                            tainted: built.tainted,
-                            cwd: &cwd,
-                            buffer_ok: action != Action::Explain,
-                        },
-                        on_text,
-                    )
-                    .await
-                {
-                    Ok(a) => break (built, a, llm_started),
-                    Err(f) => {
-                        // The server said this model takes tools, and then refused a request that had them:
-                        // it was wrong. Nothing was shown or run, so ask again in text mode, and remember.
-                        if mode.native
-                            && mode.learned
-                            && !f.produced
-                            && f.error.code == "provider.bad_request"
-                        {
-                            self.forget_native(spec);
-                            mode = ToolMode::TEXT;
-                            continue;
-                        }
-                        let fallback = !f.produced && f.error.allows_fallback();
-                        self.audit_call_failed(&ctx, spec, &f, llm_started, fallback);
-                        if fallback {
-                            last_error = Some(f.error);
-                            continue 'providers;
-                        }
-                        return Err(f.error);
-                    }
+        for spec in &self.providers {
+            match self.try_provider(spec, &turn, on_text).await? {
+                Tried::FellBack(error) => last_error = Some(error),
+                Tried::Answered(answered) => {
+                    return self.finish_turn(spec, &turn, &mut active, answered).await
                 }
-            };
-            let llm_us = micros_since(llm_started);
-            self.audit_call_ok(&ctx, spec, &attempt, llm_started);
-            let mut outcome = finish(action, &attempt.text, &spec.name)?;
-            if outcome.buffer.is_none() && matches!(action, Action::Ask | Action::Generate) {
-                outcome.buffer = attempt.to_buffer.clone();
             }
-            let validate_started = Instant::now();
-            self.add_check_notes(action, env, &ctx, &mut outcome).await;
-            let timing = Timing {
-                context_us,
-                llm_us,
-                validate_us: micros_since(validate_started),
-                total_us: micros_since(run_started),
-            };
-            let sent = Sent {
-                level: built.level,
-                omitted: built.omitted,
-                user: built.user,
-            };
-            outcome.report = self.report(spec, &sent, &convo, &active, &attempt, &timing);
-            self.audit_turn_finished(&ctx, sent.level, started, &outcome);
-            if sent.omitted > 0 {
-                outcome.notes.push(Remark::labelled(
-                    Tone::Info,
-                    "note",
-                    format!(
-                        "{} earlier turn(s) were not sent to {} (restricted to local models)",
-                        sent.omitted, spec.name
-                    ),
-                ));
-            }
-            self.save_turn(&mut active, env, spec, sent, attempt, &mut outcome);
-            if let Some(n) = &self.store_note {
-                outcome
-                    .notes
-                    .push(Remark::labelled(Tone::Warning, "note", n.clone()));
-            }
-            return Ok(outcome);
         }
         Err(self.all_providers_failed(last_error))
+    }
+
+    /// Ask one provider. A failure before anything was shown or run falls back to the next provider when
+    /// the error allows it; any other failure is final.
+    async fn try_provider(
+        &self,
+        spec: &ProviderSpec,
+        turn: &TurnInput<'_>,
+        on_text: &mut (dyn FnMut(Emit<'_>) + Send),
+    ) -> Result<Tried> {
+        let mut mode = self.tool_mode(spec, turn.action, true).await;
+        loop {
+            let mut built =
+                self.build_request(turn.action, turn.env, spec, turn.convo, turn.gathered, mode)?;
+            built.request.request_id = turn.rid.clone();
+            let llm_started = Instant::now();
+            let options = TurnOptions {
+                // `generate` is command-only: the model's own words are not shown live (tool notices still are).
+                show_text: turn.action != Action::Generate,
+                tainted: built.tainted,
+                cwd: &turn.env.cwd,
+                buffer_ok: turn.action != Action::Explain,
+            };
+            let request = std::mem::take(&mut built.request);
+            let failure = match self.attempt(spec, request, options, on_text).await {
+                Ok(attempt) => {
+                    return Ok(Tried::Answered(Box::new(Answered {
+                        built,
+                        attempt,
+                        llm_started,
+                    })))
+                }
+                Err(f) => f,
+            };
+            // The server said this model takes tools, and then refused a request that had them: it was wrong.
+            // Nothing was shown or run, so ask again in text mode, and remember.
+            if native_was_wrong(mode, &failure) {
+                self.forget_native(spec);
+                mode = ToolMode::TEXT;
+                continue;
+            }
+            let fallback = !failure.produced && failure.error.allows_fallback();
+            self.audit_call_failed(&turn.ctx, spec, &failure, llm_started, fallback);
+            return if fallback {
+                Ok(Tried::FellBack(failure.error))
+            } else {
+                Err(failure.error)
+            };
+        }
+    }
+
+    /// Turn a provider's answer into the outcome: check the suggestion, report, and record the turn.
+    async fn finish_turn(
+        &self,
+        spec: &ProviderSpec,
+        turn: &TurnInput<'_>,
+        active: &mut Option<Active>,
+        answered: Box<Answered>,
+    ) -> Result<Outcome> {
+        let Answered {
+            built,
+            attempt,
+            llm_started,
+        } = *answered;
+        let action = turn.action;
+        let llm_us = micros_since(llm_started);
+        self.audit_call_ok(&turn.ctx, spec, &attempt, llm_started);
+        let mut outcome = finish(action, &attempt.text, &spec.name)?;
+        if outcome.buffer.is_none() && matches!(action, Action::Ask | Action::Generate) {
+            outcome.buffer = attempt.to_buffer.clone();
+        }
+        let validate_started = Instant::now();
+        self.add_check_notes(action, turn.env, &turn.ctx, &mut outcome)
+            .await;
+        let timing = Timing {
+            context_us: turn.context_us,
+            llm_us,
+            validate_us: micros_since(validate_started),
+            total_us: micros_since(turn.run_started),
+        };
+        let sent = Sent {
+            level: built.level,
+            omitted: built.omitted,
+            user: built.user,
+        };
+        outcome.report = self.report(spec, &sent, turn.convo, active, &attempt, &timing);
+        self.audit_turn_finished(&turn.ctx, sent.level, turn.started, &outcome);
+        if sent.omitted > 0 {
+            outcome.notes.push(Remark::labelled(
+                Tone::Info,
+                "note",
+                format!(
+                    "{} earlier turn(s) were not sent to {} (restricted to local models)",
+                    sent.omitted, spec.name
+                ),
+            ));
+        }
+        self.save_turn(active, turn.env, spec, sent, attempt, &mut outcome);
+        if let Some(n) = &self.store_note {
+            outcome
+                .notes
+                .push(Remark::labelled(Tone::Warning, "note", n.clone()));
+        }
+        Ok(outcome)
     }
 
     fn require_a_provider(&self) -> Result<()> {
@@ -278,4 +315,38 @@ fn finish(action: Action, text: &str, provider: &str) -> Result<Outcome> {
         provider: provider.to_string(),
         report: Report::default(),
     })
+}
+
+/// What one request carries to each provider it tries.
+struct TurnInput<'a> {
+    action: Action,
+    env: &'a Envelope,
+    convo: &'a Convo,
+    gathered: &'a Gathered,
+    rid: String,
+    /// The audit context of the request.
+    ctx: serde_json::Value,
+    run_started: Instant,
+    /// How long gathering context took.
+    context_us: u64,
+    /// When the providers started to be tried.
+    started: Instant,
+}
+
+/// A provider's answer and what was sent to get it.
+struct Answered {
+    built: Built,
+    attempt: Attempt,
+    llm_started: Instant,
+}
+
+enum Tried {
+    Answered(Box<Answered>),
+    /// The provider failed before anything was shown or run, in a way that lets the next one try.
+    FellBack(Error),
+}
+
+/// A model the server said takes tools refused a request that had them, before anything was shown or run.
+fn native_was_wrong(mode: ToolMode, failure: &Failure) -> bool {
+    mode.native && mode.learned && !failure.produced && failure.error.code == "provider.bad_request"
 }
