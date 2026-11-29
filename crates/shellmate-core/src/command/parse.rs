@@ -106,19 +106,7 @@ pub fn parse_strict(s: &str) -> Result<Vec<String>, Complex> {
             '\'' | '"' => {
                 in_word = true;
                 quoted = true;
-                let q = c;
-                loop {
-                    match it.next() {
-                        None => return Err(Complex::UnterminatedQuote),
-                        Some(d) if d == q => break,
-                        Some('\\') => return Err(Complex::Backslash),
-                        Some(d) if d.is_control() => return Err(Complex::Control),
-                        Some(d @ ('$' | '`' | '!')) if q == '"' => {
-                            return Err(Complex::Expansion(d))
-                        }
-                        Some(d) => cur.push(d),
-                    }
-                }
+                read_quoted(&mut it, c, &mut cur)?;
             }
             // `~` and `#` are literal in the middle of a word, but not at its start, after `=`/`:`, or next to a quote
             '~' | '#' if in_word && !quoted && !cur.is_empty() && !cur.ends_with(['=', ':']) => {
@@ -128,19 +116,49 @@ pub fn parse_strict(s: &str) -> Result<Vec<String>, Complex> {
                 in_word = true;
                 cur.push(c);
             }
-            c if c.is_control() => return Err(Complex::Control),
-            '\\' => return Err(Complex::Backslash),
-            '$' | '`' | '~' | '*' | '?' | '[' | ']' | '{' | '}' | '#' | '!' => {
-                return Err(Complex::Expansion(c))
-            }
-            '|' | '&' | ';' | '<' | '>' | '(' | ')' => return Err(Complex::Operator(c)),
-            c if !c.is_ascii() => return Err(Complex::NonAscii),
-            c => return Err(Complex::Operator(c)),
+            c => return Err(refused_char(c)),
         }
     }
     if in_word {
         argv.push(cur);
     }
+    check_words(&argv)?;
+    Ok(argv)
+}
+
+/// Read up to the closing quote `q`. Backslashes, control characters and (in double quotes) expansions
+/// make the line complex.
+fn read_quoted(
+    it: &mut impl Iterator<Item = char>,
+    q: char,
+    cur: &mut String,
+) -> Result<(), Complex> {
+    loop {
+        match it.next() {
+            None => return Err(Complex::UnterminatedQuote),
+            Some(d) if d == q => return Ok(()),
+            Some('\\') => return Err(Complex::Backslash),
+            Some(d) if d.is_control() => return Err(Complex::Control),
+            Some(d @ ('$' | '`' | '!')) if q == '"' => return Err(Complex::Expansion(d)),
+            Some(d) => cur.push(d),
+        }
+    }
+}
+
+/// Why an unquoted character that is not part of a plain word makes the line complex.
+fn refused_char(c: char) -> Complex {
+    match c {
+        c if c.is_control() => Complex::Control,
+        '\\' => Complex::Backslash,
+        '$' | '`' | '~' | '*' | '?' | '[' | ']' | '{' | '}' | '#' | '!' => Complex::Expansion(c),
+        '|' | '&' | ';' | '<' | '>' | '(' | ')' => Complex::Operator(c),
+        c if !c.is_ascii() => Complex::NonAscii,
+        c => Complex::Operator(c),
+    }
+}
+
+/// What the words may not be: an assignment, a `%` job or a keyword first, or a zsh `=cmd` anywhere.
+fn check_words(argv: &[String]) -> Result<(), Complex> {
     let first = argv.first().ok_or(Complex::Empty)?;
     if first.contains('=') {
         return Err(Complex::Assignment);
@@ -155,5 +173,5 @@ pub fn parse_strict(s: &str) -> Result<Vec<String>, Complex> {
     if argv.iter().any(|w| w.starts_with('=')) {
         return Err(Complex::Expansion('='));
     }
-    Ok(argv)
+    Ok(())
 }
