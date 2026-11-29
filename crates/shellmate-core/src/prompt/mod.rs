@@ -89,39 +89,10 @@ fn base_rules(ctx: &Context, level: u8, extras: &Extras) -> String {
          Be concise: the answer is read in a terminal, so use plain text, short paragraphs and no tables.\n",
     );
     if level >= 1 {
-        s.push_str(&format!("The user's shell is {}", ctx.shell));
-        if let Some(v) = &ctx.shell_version {
-            s.push_str(&format!(" {v}"));
-        }
-        s.push_str(&format!(" on {}.", ctx.os));
-        if let Some(cwd) = &ctx.cwd {
-            s.push_str(&format!(" The working directory is {cwd}."));
-        }
-        s.push('\n');
-        s.push_str(dialect_notes(&ctx.shell));
-        s.push('\n');
-        if let Some(project) = &ctx.project {
-            s.push_str(&project.sentence());
-        }
+        push_environment(&mut s, ctx);
     }
     if level >= 2 {
-        if let Some(st) = ctx.last_status {
-            s.push_str(&format!(
-                "The last command the user ran exited with status {st}.\n"
-            ));
-        }
-        if !ctx.history.is_empty() {
-            s.push_str("Recent commands, oldest first (exit status, command):\n");
-            for (st, cmd) in &ctx.history {
-                s.push_str(&format!("  {st} {}\n", cmd.replace('\n', " ")));
-            }
-        }
-        if let Some(git) = &ctx.git {
-            s.push_str(git);
-        }
-        if let Some(section) = &ctx.capture {
-            s.push_str(section);
-        }
+        push_recent_activity(&mut s, ctx);
     }
     s.push_str(&format!(
         "When you suggest a command, put exactly one command (it may span lines) in its own fenced block labeled `{FENCE_LABEL}`, like:\n\
@@ -143,6 +114,45 @@ fn base_rules(ctx: &Context, level: u8, extras: &Extras) -> String {
         ));
     }
     s
+}
+
+/// Level 1: the shell, the OS, the working directory and the project.
+fn push_environment(s: &mut String, ctx: &Context) {
+    s.push_str(&format!("The user's shell is {}", ctx.shell));
+    if let Some(v) = &ctx.shell_version {
+        s.push_str(&format!(" {v}"));
+    }
+    s.push_str(&format!(" on {}.", ctx.os));
+    if let Some(cwd) = &ctx.cwd {
+        s.push_str(&format!(" The working directory is {cwd}."));
+    }
+    s.push('\n');
+    s.push_str(dialect_notes(&ctx.shell));
+    s.push('\n');
+    if let Some(project) = &ctx.project {
+        s.push_str(&project.sentence());
+    }
+}
+
+/// Level 2: the last exit status, recent commands, git state and captured output.
+fn push_recent_activity(s: &mut String, ctx: &Context) {
+    if let Some(st) = ctx.last_status {
+        s.push_str(&format!(
+            "The last command the user ran exited with status {st}.\n"
+        ));
+    }
+    if !ctx.history.is_empty() {
+        s.push_str("Recent commands, oldest first (exit status, command):\n");
+        for (st, cmd) in &ctx.history {
+            s.push_str(&format!("  {st} {}\n", cmd.replace('\n', " ")));
+        }
+    }
+    if let Some(git) = &ctx.git {
+        s.push_str(git);
+    }
+    if let Some(section) = &ctx.capture {
+        s.push_str(section);
+    }
 }
 
 /// Everything beyond the current request that shapes the prompt.
