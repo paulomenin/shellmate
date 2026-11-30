@@ -14,13 +14,13 @@ Less is better: every dependency is attack surface and compile time. Prefer remo
 | Rust 1.99.1 (rustfmt, clippy, llvm-tools) | `mise.toml` | The toolchain the workspace is tested with and that the dev tools need. The minimum to **build shellmate** is **1.86** (`rust-version` in `Cargo.toml`, set by the locked dependencies) and must not rise silently |
 | Node 26.13.0, pnpm 12.17.0 | `mise.toml`, `website/.nvmrc`, `website/package.json` (`packageManager`) | Keep the three in step. Astro 7 needs Node 22.23.4 or newer |
 | `proptest 1.12` | workspace `Cargo.toml` | Dev only. It needs a newer Rust than the 1.86 minimum, so running the tests needs the mise toolchain |
-| `cargo-llvm-cov 0.9.1` | `mise.toml` comment, `tools/README.md`, docs | Installed with `cargo install --locked`. CI installs the latest through `taiki-e/install-action` |
+| `cargo-llvm-cov 0.9.1` | `mise.toml` comment, `tools/README.md`, docs | A prebuilt binary through mise (`aqua:`), the same version locally and in CI |
 | `cargo-mutants 27.1.0` | `tools/README.md`, `tools/mutants.sh` message, docs | Installed with `cargo install --locked` |
 | `Cargo.lock` | committed | Everything builds with `--locked` |
 | `mise.lock` | committed | Exact tool versions and checksums |
 | `website/pnpm-lock.yaml` | committed | |
 
-CI installs Rust with `dtolnay/rust-toolchain@stable` for most jobs, and the `msrv` job builds the workspace with Rust 1.86.0 (`cargo build --workspace --locked`). That job also fails if its toolchain differs from `rust-version` in `Cargo.toml`, so when you raise the minimum, change both.
+CI installs Rust (and, for coverage, cargo-llvm-cov) through `jdx/mise-action`, so it uses the versions in `mise.toml` and `mise.lock`. The mise version the action runs is pinned in `.github/workflows/ci.yml`. The `msrv` job builds the workspace with Rust 1.86.0 (`cargo build --workspace --locked`). That job also fails if its toolchain differs from `rust-version` in `Cargo.toml`, so when you raise the minimum, change both.
 
 ## Rust crates
 

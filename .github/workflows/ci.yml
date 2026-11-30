@@ -13,9 +13,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: jdx/mise-action@v5   # the pinned versions from mise.toml and mise.lock
         with:
-          components: rustfmt, clippy
+          version: 2026.11.0
+          install_args: rust
       - uses: Swatinem/rust-cache@v2
       - run: cargo fmt --all -- --check
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
@@ -46,7 +47,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: jdx/mise-action@v5   # the pinned versions from mise.toml and mise.lock
+        with:
+          version: 2026.11.0
+          install_args: rust
       - uses: Swatinem/rust-cache@v2
       - run: sudo apt-get update && sudo apt-get install -y fish zsh tmux python3 curl
       - run: curl -sS https://starship.rs/install.sh | sh -s -- --yes
@@ -56,7 +60,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: jdx/mise-action@v5   # the pinned versions from mise.toml and mise.lock
+        with:
+          version: 2026.11.0
+          install_args: rust
       - uses: Swatinem/rust-cache@v2
       - run: cargo build --release -q -p shellmate
       # the performance tooling's own tests
@@ -75,11 +82,11 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: jdx/mise-action@v5   # the pinned versions from mise.toml and mise.lock
         with:
-          components: llvm-tools-preview
+          version: 2026.11.0
+          install_args: "rust aqua:taiki-e/cargo-llvm-cov"
       - uses: Swatinem/rust-cache@v2
-      - uses: taiki-e/install-action@cargo-llvm-cov
       - run: sudo apt-get update && sudo apt-get install -y git fish zsh
       # instrumented binaries are slow, so the helper-program time limits are stretched
       - run: cargo llvm-cov --workspace --locked --ignore-filename-regex 'tools/shellmate-testing|/tests/' --lcov --output-path lcov.info
