@@ -54,6 +54,40 @@ version = "27.1.0"
 backend = "cargo:cargo-mutants"
 specifiers = ["27.1.0"]
 
+[[tools.mold]]
+version = "3.0.0"
+backend = "aqua:rui314/mold"
+specifiers = ["3.0.0"]
+
+[tools.mold."platforms.linux-arm64"]
+checksum = "sha256:52c759d3689babaea4c42af2f31062a74ab83e17ffb5a8090232534c67b70577"
+checksum_source = "mise-versions"
+url = "https://github.com/rui314/mold/releases/download/v3.0.0/mold-3.0.0-aarch64-linux.tar.gz"
+url_api = "https://api.github.com/repos/rui314/mold/releases/assets/612121952"
+
+[tools.mold."platforms.linux-arm64-musl"]
+checksum = "sha256:52c759d3689babaea4c42af2f31062a74ab83e17ffb5a8090232534c67b70577"
+checksum_source = "mise-versions"
+url = "https://github.com/rui314/mold/releases/download/v3.0.0/mold-3.0.0-aarch64-linux.tar.gz"
+url_api = "https://api.github.com/repos/rui314/mold/releases/assets/612121952"
+
+[tools.mold."platforms.linux-x64"]
+checksum = "sha256:6c90d4a474c7c0409dfb575be03a5345878ac14fdba18de8b40fa58c60121189"
+url = "https://github.com/rui314/mold/releases/download/v3.0.0/mold-3.0.0-x86_64-linux.tar.gz"
+url_api = "https://api.github.com/repos/rui314/mold/releases/assets/612122001"
+
+[tools.mold."platforms.linux-x64-musl"]
+checksum = "sha256:6c90d4a474c7c0409dfb575be03a5345878ac14fdba18de8b40fa58c60121189"
+checksum_source = "mise-versions"
+url = "https://github.com/rui314/mold/releases/download/v3.0.0/mold-3.0.0-x86_64-linux.tar.gz"
+url_api = "https://api.github.com/repos/rui314/mold/releases/assets/612122001"
+
+[tools.mold."platforms.windows-x64"]
+checksum = "sha256:1421fccaf7efee77e53f1dc365f90acb791bedff6be486aed0c0313393e6b8ec"
+checksum_source = "mise-versions"
+url = "https://github.com/rui314/mold/releases/download/v3.0.0/mold-3.0.0-x86_64-windows.zip"
+url_api = "https://api.github.com/repos/rui314/mold/releases/assets/612122004"
+
 [[tools.node]]
 version = "26.13.0"
 backend = "core:node"

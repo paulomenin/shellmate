@@ -8,6 +8,7 @@ pnpm = "12.17.0"    # keep in step with "packageManager" in website/package.json
 rust = { version = "1.99.1", components = "rustfmt,clippy,llvm-tools-preview" }   # the toolchain the workspace is tested with (the minimum to build shellmate is 1.86, see rust-version in Cargo.toml)
 "cargo:cargo-mutants" = "27.1.0"   # mutation testing (tools/mutants.sh); built from source on first install
 "aqua:taiki-e/cargo-llvm-cov" = "0.9.1"   # coverage (cargo cov, mise run coverage); a prebuilt binary, nothing to compile
+mold = "3.0.0"   # a faster linker, used only by tools/mutants.sh; a prebuilt binary
 
 # Instrumented binaries are slow, so SHELLMATE_TIME_SCALE stretches the limits on git, the syntax check and man.
 [tasks.coverage]

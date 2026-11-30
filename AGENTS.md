@@ -64,7 +64,7 @@ Run fmt, clippy and tests before every commit. Both must be clean.
 
 ## Conventions
 
-- **Toolchain.** Built and tested with Rust 1.99.1 (`mise.toml`). The minimum Rust to build shellmate is 1.86 (`rust-version`, set by the locked dependencies; the `msrv` CI job builds with it), so do not use newer language or library features than that in shipped code. Dev tools are at `cargo-llvm-cov 0.9.1`, `cargo-mutants 27.1.0`, `proptest 1.12`, Node 26.13.0, pnpm 12.17.0. Update them deliberately, one at a time (see `.agents/skills/dependency-update/SKILL.md`).
+- **Toolchain.** Built and tested with Rust 1.99.1 (`mise.toml`). The minimum Rust to build shellmate is 1.86 (`rust-version`, set by the locked dependencies; the `msrv` CI job builds with it), so do not use newer language or library features than that in shipped code. Dev tools are at `cargo-llvm-cov 0.9.1`, `cargo-mutants 27.1.0`, `mold 3.0.0` (the linker `tools/mutants.sh` uses), `proptest 1.12`, Node 26.13.0, pnpm 12.17.0. Update them deliberately, one at a time (see `.agents/skills/dependency-update/SKILL.md`).
 - **Errors.** Use `shellmate_api::Error::new("area.code", "message").with_hint("what to do")`. Messages say what happened and what the user can do.
 - **Dependencies.** Prefer none. A new one must pass `deny.toml` (licenses, advisories, sources) and should not raise the MSRV. Plugin crates depend on `shellmate-api`, never on `shellmate-core`.
 - **Latency.** A run takes about 8 ms before network traffic, with a 30 ms budget enforced in CI. Do not add blocking work to the start-up path.

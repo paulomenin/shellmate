@@ -20,11 +20,13 @@ Nothing here ships in the `shellmate` binary.
 Line coverage says a line ran; mutation testing says a test would notice if it were wrong. `cargo-mutants` changes the code (flips a `>`, empties a function, deletes a `match` arm) and runs the tests. A mutant that no test fails on has *survived*, and that is a gap.
 
 ```
-mise install                                            # installs cargo-mutants at the pinned version
+mise install                                            # installs cargo-mutants and mold at the pinned versions
 mise run mutants                                        # command/, tools/, validate/, the tool host, the presenter, the redactor and the three tool plugins, about 30 minutes
 tools/mutants.sh -p shellmate-core -f 'crates/shellmate-core/src/command/*.rs'   # one file
 tools/mutants.sh --list                                 # what would be tried
 cargo mut -p shellmate-core -f 'crates/shellmate-core/src/command/*.rs'   # the same through a cargo alias
 ```
+
+`tools/mutants.sh` links with mold when it is installed, which makes each mutant's rebuild faster. Plain cargo, CI and the `cargo mut` alias keep the default linker.
 
 Results land in `target/mutants-*/mutants.out/`; `missed.txt` is the list to work through. For each one either add a test that fails on it, or, when the change cannot be observed, add it to `exclude_re` in `.cargo/mutants.toml` with the reason. A mutant that hangs (a `timeout`) counts as caught. Run it before a release or after touching `command/`, `tools/`, `validate/`, `present/`, `render.rs`, `sanitize.rs` or the redactor; it is too slow for every pull request.

@@ -22,6 +22,15 @@ fi
 # instrumented-speed builds are slow: stretch the helper-program time limits
 export SHELLMATE_TIME_SCALE="${SHELLMATE_TIME_SCALE:-5}"
 
+# Every mutant is an incremental build, so link time adds up: link with mold (pinned in
+# mise.toml) when it is installed. Only this script uses it; plain cargo keeps the default.
+mold=$(mise which mold 2>/dev/null || command -v mold || true)
+if [ -n "$mold" ] && [ "$(uname -s)" = Linux ]; then
+    host=$(rustc -vV | sed -n 's/^host: //p' | tr 'a-z-' 'A-Z_')
+    export "CARGO_TARGET_${host}_RUSTFLAGS=-C link-arg=-fuse-ld=mold -C link-arg=-B$(dirname "$mold")"
+    echo "linking with $mold"
+fi
+
 if [ $# -gt 0 ]; then
   exec cargo mutants -j $jobs --timeout $timeout "$@"
 fi
