@@ -42,6 +42,3 @@ rustc-ice-*.txt
 website/dist/
 website/.astro/
 website/node_modules/
-
-# Build copies made by tools/mutants.sh (left behind if a run is killed)
-/.mutants-tmp/
