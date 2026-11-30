@@ -186,6 +186,16 @@ mod tests {
     }
 
     #[test]
+    fn fish_glue_stops_before_binding_on_fish_3() {
+        // fish 3 does not know the fish 4 key names, so the glue checks the version before anything else
+        let g = generate("fish", &Config::defaults(), "/x").unwrap();
+        let guard = g.find("-lt 4").expect("version check");
+        let stop = guard + g[guard..].find("return").expect("returns on fish 3");
+        assert!(stop < g.find("SHELLMATE_SESSION").unwrap());
+        assert!(stop < g.find("if bind ").expect("a binding"));
+    }
+
+    #[test]
     fn every_init_gets_a_fresh_session_id() {
         for shell in ["fish", "zsh", "bash"] {
             let a = generate(shell, &Config::defaults(), "/x").unwrap();
