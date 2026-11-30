@@ -39,6 +39,12 @@ if [ $# -gt 0 ]; then
   exec cargo mutants -j $jobs --timeout $timeout "$@"
 fi
 
+# cargo-mutants exits 2 for missed mutants and 3 for timeouts: results, not failures, so the next set
+# still runs. Anything else (the tree did not build or pass unmutated, a bad option) fails the script.
+failed=0
+broke() { rc=$?; [ $rc -eq 2 ] || [ $rc -eq 3 ] || failed=$rc; }
+mkdir -p target   # cargo-mutants does not create the parent of -o (a fresh checkout has no target/)
+
 cargo mutants -j $jobs --timeout $timeout -o target/mutants-core -p shellmate-core \
     -f 'crates/shellmate-core/src/command/*.rs' \
     -f 'crates/shellmate-core/src/tools/*.rs' \
@@ -49,21 +55,22 @@ cargo mutants -j $jobs --timeout $timeout -o target/mutants-core -p shellmate-co
     -f 'crates/shellmate-core/src/sanitize.rs' \
     -f 'crates/shellmate-core/src/secret_cmd.rs' \
     -f 'crates/shellmate-core/src/secrets.rs' \
-    -f 'crates/shellmate-core/src/validate/*.rs' || true
+    -f 'crates/shellmate-core/src/validate/*.rs' || broke
 cargo mutants -j $jobs --timeout $timeout -o target/mutants-builtin -p shellmate-builtin \
     -f 'crates/shellmate-builtin/src/middleware_redact/*.rs' \
     -f 'crates/shellmate-builtin/src/tool_man/*.rs' \
     -f 'crates/shellmate-builtin/src/tool_help/*.rs' \
     -f 'crates/shellmate-builtin/src/tool_exec/*.rs' \
-    -f 'crates/shellmate-builtin/src/tool_read/*.rs' || true
+    -f 'crates/shellmate-builtin/src/tool_read/*.rs' || broke
 
 echo
 echo "== summary =="
 for d in core builtin; do
     f="target/mutants-$d/mutants.out"
+    [ -f "$f/caught.txt" ] || { echo "$d: no results (see the errors above)"; continue; }
     printf '%s: caught %s, missed %s, timeouts %s\n' "$d" \
         "$(wc -l < "$f/caught.txt")" "$(wc -l < "$f/missed.txt")" "$(wc -l < "$f/timeout.txt")"
 done
 echo "missed mutants are listed in target/mutants-*/mutants.out/missed.txt"
-exit
+exit $failed
 }

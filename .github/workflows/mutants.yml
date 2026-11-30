@@ -56,5 +56,6 @@ jobs:
       # tools/mutants.sh does not fail the full run over a missed mutant, so fail here
       - name: no missed mutants
         run: |
+          ls mutants.out/outcomes.json target/mutants-*/mutants.out/outcomes.json >/dev/null 2>&1 || { echo "no results"; exit 1; }
           missed=$(cat mutants.out/missed.txt target/mutants-*/mutants.out/missed.txt 2>/dev/null || true)
           [ -z "$missed" ] || { echo "$missed"; exit 1; }
