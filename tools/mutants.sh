@@ -8,6 +8,9 @@
 #
 # Results are in target/mutants*/mutants.out/ (missed.txt is the list to work through).
 # MUTANTS_JOBS sets how many mutants are built at once (default 1).
+# The whole body is one { } block, so the shell reads it all before it starts. A run takes an hour,
+# and a shell that reads the file as it goes breaks when the script is edited meanwhile.
+{
 set -eu
 cd "$(dirname "$0")/.."
 
@@ -62,3 +65,5 @@ for d in core builtin; do
         "$(wc -l < "$f/caught.txt")" "$(wc -l < "$f/missed.txt")" "$(wc -l < "$f/timeout.txt")"
 done
 echo "missed mutants are listed in target/mutants-*/mutants.out/missed.txt"
+exit
+}
