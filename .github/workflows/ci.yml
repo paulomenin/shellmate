@@ -10,7 +10,12 @@ env:
 
 jobs:
   rust:
-    runs-on: ubuntu-latest
+    # x86_64 and aarch64, the two architectures the release builds for
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
       - uses: jdx/mise-action@v5   # the pinned versions from mise.toml and mise.lock
@@ -18,7 +23,8 @@ jobs:
           version: 2026.11.0
           install_args: rust
       - uses: Swatinem/rust-cache@v2
-      - run: cargo fmt --all -- --check
+      - if: matrix.os == 'ubuntu-latest'   # formatting does not depend on the architecture
+        run: cargo fmt --all -- --check
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       # tests that need git or a shell fail, not skip, when it is missing
       - run: sudo apt-get update && sudo apt-get install -y git fish zsh
@@ -59,9 +65,17 @@ jobs:
   musl:
     # The release binaries are static musl builds, and every other job tests glibc builds. This one runs the
     # tests, the shells and the performance budgets on the musl build, so the shipped binary is a tested one.
-    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64-unknown-linux-musl
+            os: ubuntu-latest
+          - target: aarch64-unknown-linux-musl
+            os: ubuntu-24.04-arm
+    runs-on: ${{ matrix.os }}
     env:
-      TARGET: x86_64-unknown-linux-musl
+      TARGET: ${{ matrix.target }}
     steps:
       - uses: actions/checkout@v7
       - uses: jdx/mise-action@v5   # the pinned versions from mise.toml and mise.lock
@@ -79,11 +93,11 @@ jobs:
       - run: curl -sS https://starship.rs/install.sh | sh -s -- --yes
       - run: tools/e2e/run-all.sh
         env:
-          SHELLMATE_BIN: target/x86_64-unknown-linux-musl/debug/shellmate
+          SHELLMATE_BIN: target/${{ matrix.target }}/debug/shellmate
       - run: cargo build --release --locked -q -p shellmate --target "$TARGET"
       # fails over a budget in tools/bench/budgets.toml
-      - run: python3 tools/bench/perf.py --bin "target/$TARGET/release/shellmate" --no-build --runs 50 --markdown perf-musl.md
-      - run: cat perf-musl.md >> "$GITHUB_STEP_SUMMARY"
+      - run: python3 tools/bench/perf.py --bin "target/$TARGET/release/shellmate" --no-build --runs 50 --markdown "perf-$TARGET.md"
+      - run: cat "perf-$TARGET.md" >> "$GITHUB_STEP_SUMMARY"
         if: always()
 
   perf:
