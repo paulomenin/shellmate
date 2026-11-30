@@ -7,10 +7,11 @@
 #       tools/mutants.sh --list      only list the mutants
 #
 # Results are in target/mutants*/mutants.out/ (missed.txt is the list to work through).
+# MUTANTS_JOBS sets how many mutants are built at once (default 1).
 set -eu
 cd "$(dirname "$0")/.."
 
-jobs=1
+jobs=${MUTANTS_JOBS:-1}   # build copies at once; each takes 1 to 1.5 GB in $TMPDIR
 timeout=240
 
 if ! cargo mutants --version >/dev/null 2>&1; then

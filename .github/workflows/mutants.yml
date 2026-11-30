@@ -1,0 +1,60 @@
+name: mutants
+# Mutation testing with tools/mutants.sh. It takes about an hour, so it runs only when started by hand:
+# Actions > mutants > Run workflow.
+on:
+  workflow_dispatch:
+    inputs:
+      args:
+        description: "Arguments for tools/mutants.sh, for example: -p shellmate-core -f 'crates/shellmate-core/src/command/*.rs'. Leave empty for the security modules."
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  mutants:
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    steps:
+      - uses: actions/checkout@v7
+      - uses: jdx/mise-action@v5   # the pinned versions from mise.toml and mise.lock, mold included
+        with:
+          version: 2026.11.0
+          install_args: "rust cargo:cargo-mutants mold"
+      # tests that need git or a shell would otherwise skip, and their mutants would look missed
+      - run: sudo apt-get update && sudo apt-get install -y git fish zsh
+      - name: run tools/mutants.sh
+        env:
+          ARGS: ${{ inputs.args }}
+          MUTANTS_JOBS: 2   # 4 cores, and /tmp is on disk here
+          REQUIRE_TOOLS: 1
+        # xargs splits the arguments as a shell would, quotes included, without running them as shell code
+        run: |
+          if [ -z "$ARGS" ]; then
+            tools/mutants.sh
+          else
+            printf '%s' "$ARGS" | xargs sh -c 'exec tools/mutants.sh "$@"' sh
+          fi
+      - name: summary
+        if: always()
+        run: |
+          for d in mutants.out target/mutants-*/mutants.out; do
+            [ -d "$d" ] || continue
+            echo "### $d"
+            echo "caught $(wc -l < "$d/caught.txt"), missed $(wc -l < "$d/missed.txt"), timeouts $(wc -l < "$d/timeout.txt"), unviable $(wc -l < "$d/unviable.txt")"
+            if [ -s "$d/missed.txt" ]; then echo '```'; cat "$d/missed.txt"; echo '```'; fi
+          done >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: mutants
+          path: |
+            mutants.out
+            target/mutants-*/mutants.out
+          if-no-files-found: ignore
+      # tools/mutants.sh does not fail the full run over a missed mutant, so fail here
+      - name: no missed mutants
+        run: |
+          missed=$(cat mutants.out/missed.txt target/mutants-*/mutants.out/missed.txt 2>/dev/null || true)
+          [ -z "$missed" ] || { echo "$missed"; exit 1; }

@@ -27,6 +27,8 @@ tools/mutants.sh --list                                 # what would be tried
 cargo mut -p shellmate-core -f 'crates/shellmate-core/src/command/*.rs'   # the same through a cargo alias
 ```
 
+On GitHub, the `mutants` workflow runs the same script when started by hand (Actions > mutants > Run workflow), with optional arguments, and fails when a mutant is missed. `MUTANTS_JOBS` sets how many mutants are built at once (1 by default, 2 in the workflow).
+
 `tools/mutants.sh` links with mold when it is installed, which makes each mutant's rebuild faster. Plain cargo, CI and the `cargo mut` alias keep the default linker.
 
 Results land in `target/mutants-*/mutants.out/`; `missed.txt` is the list to work through. For each one either add a test that fails on it, or, when the change cannot be observed, add it to `exclude_re` in `.cargo/mutants.toml` with the reason. A mutant that hangs (a `timeout`) counts as caught. Run it before a release or after touching `command/`, `tools/`, `validate/`, `present/`, `render.rs`, `sanitize.rs` or the redactor; it is too slow for every pull request.
