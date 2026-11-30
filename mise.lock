@@ -174,4 +174,4 @@ backend = "core:rust"
 specifiers = ["1.99.1"]
 
 [tools.rust.options]
-components = "clippy,llvm-tools-preview,rustfmt"
+components = "clippy,llvm-tools,rustfmt"

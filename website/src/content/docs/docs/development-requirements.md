@@ -9,7 +9,7 @@ Which programs you need depends on what you do. The first table is enough to bui
 
 | Program | Version | Used for |
 |---|---|---|
-| Rust | 1.99.1 with `rustfmt`, `clippy` and `llvm-tools-preview` (the version the project is tested with and the dev tools need; building shellmate alone needs 1.86 or newer) | Everything. `mise install` sets it up. |
+| Rust | 1.99.1 with `rustfmt`, `clippy` and `llvm-tools` (the version the project is tested with and the dev tools need; building shellmate alone needs 1.86 or newer) | Everything. `mise install` sets it up. |
 | A C compiler and linker (`cc`) | any | Linking Rust programs |
 | `git` | any recent | The git context collector, the `exec` git rules, and tests |
 | `bash` | 4.4 or newer | Shell glue, and the glue syntax tests |

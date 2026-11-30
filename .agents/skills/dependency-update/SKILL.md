@@ -11,7 +11,7 @@ Less is better: every dependency is attack surface and compile time. Prefer remo
 
 | Pin | Where | Why |
 |---|---|---|
-| Rust 1.99.1 (rustfmt, clippy, llvm-tools-preview) | `mise.toml` | The toolchain the workspace is tested with and that the dev tools need. The minimum to **build shellmate** is **1.86** (`rust-version` in `Cargo.toml`, set by the locked dependencies) and must not rise silently |
+| Rust 1.99.1 (rustfmt, clippy, llvm-tools) | `mise.toml` | The toolchain the workspace is tested with and that the dev tools need. The minimum to **build shellmate** is **1.86** (`rust-version` in `Cargo.toml`, set by the locked dependencies) and must not rise silently |
 | Node 26.13.0, pnpm 12.17.0 | `mise.toml`, `website/.nvmrc`, `website/package.json` (`packageManager`) | Keep the three in step. Astro 7 needs Node 22.23.4 or newer |
 | `proptest 1.12` | workspace `Cargo.toml` | Dev only. It needs a newer Rust than the 1.86 minimum, so running the tests needs the mise toolchain |
 | `cargo-llvm-cov 0.9.1` | `mise.toml` comment, `tools/README.md`, docs | Installed with `cargo install --locked`. CI installs the latest through `taiki-e/install-action` |
