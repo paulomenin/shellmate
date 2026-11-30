@@ -20,7 +20,7 @@ shellmate is in **early development**. There is no release yet.
 - `setup`, `doctor`, `install-shell`, `config show/init/edit/check`, `audit`, `--explain`, `--timings`, `check`, `context`.
 - Benchmark tooling: process performance with budgets and baseline comparison, and model evaluations scored by fixed rules, with record and replay and ready-to-publish reports (see [Benchmarks](../../benchmarks/)).
 - A test suite that runs with no model: unit, property and integration tests (including the approval prompt in a pseudo-terminal), and a real bash, zsh and fish suite. Coverage (`cargo cov`) and mutation testing (`mise run mutants`) are set up. See [Contributing](../../contributing/).
-- CI workflows and a release workflow for static Linux binaries (written, not yet exercised on a published tag).
+- CI workflows and a release workflow for glibc and static musl Linux binaries (written, not yet exercised on a published tag).
 
 ## Known gaps
 

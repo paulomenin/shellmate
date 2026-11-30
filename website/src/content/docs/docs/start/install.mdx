@@ -16,6 +16,15 @@ import { Steps, Aside, Tabs, TabItem } from '@astrojs/starlight/components';
 - An LLM endpoint that speaks the OpenAI chat API: a hosted one such as [OpenRouter](https://openrouter.ai) or [OpenAI](https://platform.openai.com), or a server on this machine such as [Ollama](https://ollama.com), [LM Studio](https://lmstudio.ai) or [LocalAI](https://localai.io).
 - Optional: an endpoint for the [command checker](../../guides/validator/), a decision model such as JEV that reviews each suggested command. It can be hosted (OpenRouter, TypeSafe) or served on this machine, for example by Ollama. Setup can configure it, and you can skip it.
 
+## Release downloads
+
+Each release has two builds for Linux on x86_64 and on aarch64:
+
+- **gnu**, for current distros. The release notes list the oldest glibc it runs on, and the system and glibc it was built with. Check yours with `ldd --version`.
+- **musl**, a static binary that needs no glibc. Use it on any other Linux, including older distros, Alpine and containers.
+
+On other systems, build from source as below.
+
 ## Build and set up
 
 <Steps>

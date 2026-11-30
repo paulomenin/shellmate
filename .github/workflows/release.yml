@@ -4,34 +4,96 @@ on:
     tags: ["v*"]
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   build:
+    # gnu: for current distros, needs the glibc of the build runner or newer (the release notes say which).
+    # musl: a static binary for every other Linux.
     strategy:
       matrix:
         include:
+          - target: x86_64-unknown-linux-gnu
+            os: ubuntu-latest
+          - target: aarch64-unknown-linux-gnu
+            os: ubuntu-24.04-arm
           - target: x86_64-unknown-linux-musl
             os: ubuntu-latest
           - target: aarch64-unknown-linux-musl
             os: ubuntu-24.04-arm
     runs-on: ${{ matrix.os }}
+    env:
+      TARGET: ${{ matrix.target }}
     steps:
       - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: jdx/mise-action@v5   # the pinned versions from mise.toml and mise.lock
         with:
-          targets: ${{ matrix.target }}
-      - run: sudo apt-get update && sudo apt-get install -y musl-tools
-      - run: cargo build --release --locked --target ${{ matrix.target }} -p shellmate
+          version: 2026.11.0
+          install_args: rust
+      - run: rustup target add "$TARGET"
+      - if: endsWith(matrix.target, '-musl')
+        run: sudo apt-get update && sudo apt-get install -y musl-tools
+      - run: cargo build --release --locked --target "$TARGET" -p shellmate
       - name: package
         run: |
-          name=shellmate-${GITHUB_REF_NAME}-${{ matrix.target }}
+          name=shellmate-${GITHUB_REF_NAME}-$TARGET
           mkdir "$name"
-          cp target/${{ matrix.target }}/release/shellmate LICENSE README.md "$name"/
+          cp "target/$TARGET/release/shellmate" LICENSE README.md "$name"/
           tar czf "$name.tar.gz" "$name"
           sha256sum "$name.tar.gz" > "$name.tar.gz.sha256"
+      # One line of the downloads table in the release notes. For gnu, the newest glibc symbol the binary
+      # uses is the oldest glibc it runs on.
+      - name: release note line
+        run: |
+          file=shellmate-${GITHUB_REF_NAME}-$TARGET.tar.gz
+          arch=${TARGET%%-*}
+          case "$TARGET" in
+            *-gnu)
+              need=$(readelf -W --version-info "target/$TARGET/release/shellmate" | grep -o 'GLIBC_[0-9][0-9.]*' | sort -uV | tail -1)
+              built=$(ldd --version | head -1 | awk '{print $NF}')
+              . /etc/os-release
+              echo "| \`$file\` | Linux $arch with glibc ${need#GLIBC_} or newer (built on $PRETTY_NAME, glibc $built) |" ;;
+            *-musl)
+              echo "| \`$file\` | Any Linux $arch: a static binary that needs no glibc |" ;;
+          esac > "note-$TARGET.md"
+          cat "note-$TARGET.md"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release-${{ matrix.target }}
+          path: |
+            shellmate-*.tar.gz
+            shellmate-*.tar.gz.sha256
+            note-*.md
+          if-no-files-found: error
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v7
+        with:
+          pattern: release-*
+          merge-multiple: true
+      - name: release notes
+        run: |
+          {
+            echo '## Downloads'
+            echo
+            echo 'Pick the gnu file if your system has the glibc version it lists or newer, and the musl file otherwise.'
+            echo 'For other systems, build from source: https://github.com/${{ github.repository }}#quick-start'
+            echo
+            echo '| File | For |'
+            echo '|---|---|'
+            cat note-*-gnu.md note-*-musl.md
+            echo
+            echo 'Each file has a `.sha256` next to it.'
+          } > notes.md
+          cat notes.md
       - uses: softprops/action-gh-release@v3
         with:
+          body_path: notes.md
           files: |
             shellmate-*.tar.gz
             shellmate-*.tar.gz.sha256
