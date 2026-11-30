@@ -10,7 +10,7 @@
 set -eu
 cd "$(dirname "$0")/.."
 
-jobs=2
+jobs=1
 timeout=240
 
 if ! cargo mutants --version >/dev/null 2>&1; then

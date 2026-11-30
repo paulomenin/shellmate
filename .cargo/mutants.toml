@@ -1,5 +1,5 @@
 # cargo-mutants configuration (`mise run mutants`, see tools/README.md)
-
+profile = "mutants"
 # Mutants that change nothing observable, so no test can catch them. Everything else that survives is a
 # gap in the tests: add a test, then re-run.
 exclude_re = [
