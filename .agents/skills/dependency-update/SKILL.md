@@ -20,7 +20,7 @@ Less is better: every dependency is attack surface and compile time. Prefer remo
 | `mise.lock` | committed | Exact tool versions and checksums |
 | `website/pnpm-lock.yaml` | committed | |
 
-CI installs Rust (and, for coverage, cargo-llvm-cov) through `jdx/mise-action`, so it uses the versions in `mise.toml` and `mise.lock`. The mise version the action runs is pinned in `.github/workflows/ci.yml`. The `msrv` job builds the workspace with Rust 1.86.0 (`cargo build --workspace --locked`). That job also fails if its toolchain differs from `rust-version` in `Cargo.toml`, so when you raise the minimum, change both.
+CI installs Rust (and, for coverage, cargo-llvm-cov) through `jdx/mise-action`, so it uses the versions in `mise.toml` and `mise.lock`. The mise version the action runs is pinned in `.github/workflows/ci.yml`. The `musl` job adds the `x86_64-unknown-linux-musl` target to that toolchain and runs the tests, the shell suite and the performance budgets on the build that releases ship. The `msrv` job builds the workspace with Rust 1.86.0 (`cargo build --workspace --locked`). That job also fails if its toolchain differs from `rust-version` in `Cargo.toml`, so when you raise the minimum, change both.
 
 ## Rust crates
 

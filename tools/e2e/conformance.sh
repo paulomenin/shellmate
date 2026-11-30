@@ -4,8 +4,14 @@
 set -uo pipefail
 cd "$(dirname "$0")/../.."
 SHELL_NAME=${1:?usage: conformance.sh <fish|zsh|bash> [plain|starship]}; MODE=${2:-plain}
-cargo build -q -p shellmate || exit 1
-BIN=$PWD/target/debug/shellmate
+# $SHELLMATE_BIN tests a binary built elsewhere (the musl CI job); otherwise build the debug one
+if [ -n "${SHELLMATE_BIN:-}" ]; then
+  [ -x "$SHELLMATE_BIN" ] || { echo "SHELLMATE_BIN=$SHELLMATE_BIN is not an executable file" >&2; exit 1; }
+  BIN=$(realpath "$SHELLMATE_BIN")
+else
+  cargo build -q -p shellmate || exit 1
+  BIN=$PWD/target/debug/shellmate
+fi
 PORT=$((20000 + RANDOM % 10000)); SOCK="sm-conf-$SHELL_NAME-$MODE-$$"; T="tmux -L $SOCK"
 # alt+r is readline's revert-line in bash, and shellmate never overrides a binding, so bash uses alt+e here
 CAPKEY=alt+r; CAPSEND=M-r; [ "$SHELL_NAME" = bash ] && { CAPKEY=alt+e; CAPSEND=M-e; }

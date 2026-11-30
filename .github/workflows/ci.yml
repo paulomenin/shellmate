@@ -56,6 +56,36 @@ jobs:
       - run: curl -sS https://starship.rs/install.sh | sh -s -- --yes
       - run: tools/e2e/run-all.sh
 
+  musl:
+    # The release binaries are static musl builds, and every other job tests glibc builds. This one runs the
+    # tests, the shells and the performance budgets on the musl build, so the shipped binary is a tested one.
+    runs-on: ubuntu-latest
+    env:
+      TARGET: x86_64-unknown-linux-musl
+    steps:
+      - uses: actions/checkout@v7
+      - uses: jdx/mise-action@v5   # the pinned versions from mise.toml and mise.lock
+        with:
+          version: 2026.11.0
+          install_args: rust
+      - run: rustup target add "$TARGET"
+      - uses: Swatinem/rust-cache@v2
+      # musl-tools: the C compiler for musl, which ring (TLS) needs
+      - run: sudo apt-get update && sudo apt-get install -y musl-tools git fish zsh tmux python3 curl
+      - run: cargo test --workspace --locked --target "$TARGET"
+        env:
+          REQUIRE_TOOLS: 1
+      - run: cargo build --locked -p shellmate --target "$TARGET"
+      - run: curl -sS https://starship.rs/install.sh | sh -s -- --yes
+      - run: tools/e2e/run-all.sh
+        env:
+          SHELLMATE_BIN: target/x86_64-unknown-linux-musl/debug/shellmate
+      - run: cargo build --release --locked -q -p shellmate --target "$TARGET"
+      # fails over a budget in tools/bench/budgets.toml
+      - run: python3 tools/bench/perf.py --bin "target/$TARGET/release/shellmate" --no-build --runs 50 --markdown perf-musl.md
+      - run: cat perf-musl.md >> "$GITHUB_STEP_SUMMARY"
+        if: always()
+
   perf:
     runs-on: ubuntu-latest
     steps:
